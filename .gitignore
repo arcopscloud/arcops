@@ -20,7 +20,15 @@ tmp/
 
 # Node & Build artifacts
 dist/
+!**/sdk/ts/dist/
 node_modules/
 .dev.pids
 logs_*.log
 .DS_Store
+
+# Python & Build artifacts
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+build/

@@ -20,8 +20,29 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	_ "github.com/lib/pq"
 	_ "modernc.org/sqlite"
 )
+
+func rebindQuery(query string, isPostgres bool) string {
+	if !isPostgres {
+		return query
+	}
+	if strings.Contains(query, "INSERT OR IGNORE INTO") {
+		query = strings.Replace(query, "INSERT OR IGNORE INTO", "INSERT INTO", 1) + " ON CONFLICT DO NOTHING"
+	}
+	var buf strings.Builder
+	paramIdx := 1
+	for i := 0; i < len(query); i++ {
+		if query[i] == '?' {
+			buf.WriteString(fmt.Sprintf("$%d", paramIdx))
+			paramIdx++
+		} else {
+			buf.WriteByte(query[i])
+		}
+	}
+	return buf.String()
+}
 
 // ---------------------------------------------------------------------------
 // JWT
@@ -73,8 +94,9 @@ func GenerateJWT(u *User) (string, error) {
 
 // AuthService handles all authentication endpoints, Redis caching, OTPs, and DB storage.
 type AuthService struct {
-	db          *sql.DB
-	redisClient *redis.Client
+	db           *sql.DB
+	isPostgres   bool
+	redisClient  *redis.Client
 	emailAdapter OTPAdapter
 	smsAdapter   OTPAdapter
 
@@ -84,19 +106,46 @@ type AuthService struct {
 	memoryAPIKeys  map[string]*APIKey
 }
 
+func (s *AuthService) execCtx(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+	return s.db.ExecContext(ctx, rebindQuery(query, s.isPostgres), args...)
+}
+
+func (s *AuthService) queryRowCtx(ctx context.Context, query string, args ...interface{}) *sql.Row {
+	return s.db.QueryRowContext(ctx, rebindQuery(query, s.isPostgres), args...)
+}
+
+func (s *AuthService) queryCtx(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	return s.db.QueryContext(ctx, rebindQuery(query, s.isPostgres), args...)
+}
+
+func (s *AuthService) exec(query string, args ...interface{}) (sql.Result, error) {
+	return s.db.Exec(rebindQuery(query, s.isPostgres), args...)
+}
+
 func NewAuthService(dbDSN string, redisURL string) (*AuthService, error) {
 	if customDSN := os.Getenv("ARCAUTH_DATABASE_URL"); customDSN != "" {
 		dbDSN = customDSN
 	}
-	if dbDSN == "" || strings.HasPrefix(dbDSN, "postgres") {
-		dbDSN = "file:arcauth.db?cache=shared&mode=rwc"
+	if dbDSN == "" {
+		dbDSN = os.Getenv("POSTGRES_DSN")
 	}
-	db, err := sql.Open("sqlite", dbDSN)
+	if dbDSN == "" {
+		dbDSN = "postgres://postgres:postgrespassword@localhost:5432/arcops?sslmode=disable"
+	}
+
+	driver := "postgres"
+	isPostgres := true
+	if strings.HasPrefix(dbDSN, "file:") || strings.HasSuffix(dbDSN, ".db") {
+		driver = "sqlite"
+		isPostgres = false
+	}
+
+	db, err := sql.Open(driver, dbDSN)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open arcauth database: %w", err)
 	}
 
-	if err := initSchema(db); err != nil {
+	if err := initSchema(db, isPostgres); err != nil {
 		log.Printf("[ArcAuth] Schema init note: %v", err)
 	}
 
@@ -110,6 +159,7 @@ func NewAuthService(dbDSN string, redisURL string) (*AuthService, error) {
 
 	svc := &AuthService{
 		db:             db,
+		isPostgres:     isPostgres,
 		redisClient:    rClient,
 		emailAdapter:   selectEmailAdapter(),
 		smsAdapter:     selectSMSAdapter(),
@@ -192,7 +242,7 @@ func selectSMSAdapter() OTPAdapter {
 // Schema
 // ---------------------------------------------------------------------------
 
-func initSchema(db *sql.DB) error {
+func initSchema(db *sql.DB, isPostgres bool) error {
 	schema := `
 	CREATE TABLE IF NOT EXISTS auth_users (
 		id VARCHAR(64) PRIMARY KEY,
@@ -385,7 +435,7 @@ func (s *AuthService) handleAuthenticate(w http.ResponseWriter, r *http.Request)
 		}
 
 		var u User
-		err := scanUser(s.db.QueryRowContext(r.Context(), selectUserByEmailOrMobile, req.Target, req.Target), &u)
+		err := scanUser(s.queryRowCtx(r.Context(), selectUserByEmailOrMobile, req.Target, req.Target), &u)
 		if err == nil {
 			token := s.createSession(r.Context(), w, r, &u)
 			w.Header().Set("Content-Type", "application/json")
@@ -418,7 +468,7 @@ func (s *AuthService) handleAuthenticate(w http.ResponseWriter, r *http.Request)
 		}
 
 		insertQuery := `INSERT INTO auth_users (id, email, mobile, password_hash, full_name, plan_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-		_, err = s.db.ExecContext(r.Context(), insertQuery, newUser.ID, newUser.Email, mobileVal, "", newUser.FullName, newUser.PlanTier, newUser.CreatedAt, newUser.UpdatedAt)
+		_, err = s.execCtx(r.Context(), insertQuery, newUser.ID, newUser.Email, mobileVal, "", newUser.FullName, newUser.PlanTier, newUser.CreatedAt, newUser.UpdatedAt)
 		if err != nil {
 			http.Error(w, "Auto-registration failed for OTP user", http.StatusInternalServerError)
 			return
@@ -441,7 +491,7 @@ func (s *AuthService) handleAuthenticate(w http.ResponseWriter, r *http.Request)
 		}
 
 		var u User
-		err := scanUser(s.db.QueryRowContext(r.Context(), selectUserByEmail, req.Email), &u)
+		err := scanUser(s.queryRowCtx(r.Context(), selectUserByEmail, req.Email), &u)
 		if err == nil {
 			token := s.createSession(r.Context(), w, r, &u)
 			w.Header().Set("Content-Type", "application/json")
@@ -491,7 +541,7 @@ func (s *AuthService) handleAuthenticate(w http.ResponseWriter, r *http.Request)
 	}
 
 	var u User
-	err := scanUser(s.db.QueryRowContext(r.Context(), selectUserByEmail, req.Email), &u)
+	err := scanUser(s.queryRowCtx(r.Context(), selectUserByEmail, req.Email), &u)
 	if err == nil {
 		if !VerifyPassword(req.Password, u.PasswordHash) {
 			http.Error(w, "Invalid email or password", http.StatusUnauthorized)
@@ -526,7 +576,7 @@ func (s *AuthService) handleAuthenticate(w http.ResponseWriter, r *http.Request)
 	}
 
 	insertQuery := `INSERT INTO auth_users (id, email, mobile, password_hash, full_name, plan_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	_, err = s.db.ExecContext(r.Context(), insertQuery, newUser.ID, newUser.Email, mobileVal, newUser.PasswordHash, newUser.FullName, newUser.PlanTier, newUser.CreatedAt, newUser.UpdatedAt)
+	_, err = s.execCtx(r.Context(), insertQuery, newUser.ID, newUser.Email, mobileVal, newUser.PasswordHash, newUser.FullName, newUser.PlanTier, newUser.CreatedAt, newUser.UpdatedAt)
 	if err != nil {
 		http.Error(w, "Auto-registration failed", http.StatusInternalServerError)
 		return
@@ -559,7 +609,7 @@ func (s *AuthService) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	if tokenStr != "" {
 		hash := HashToken(tokenStr)
-		_, _ = s.db.ExecContext(r.Context(), "DELETE FROM auth_sessions WHERE token_hash = ?", hash)
+		_, _ = s.execCtx(r.Context(), "DELETE FROM auth_sessions WHERE token_hash = ?", hash)
 
 		s.mu.Lock()
 		delete(s.memorySessions, hash)
@@ -686,7 +736,7 @@ func (s *AuthService) handleOTPSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var u User
-	err := scanUser(s.db.QueryRowContext(r.Context(), selectUserByEmailOrMobile, req.Target, req.Target), &u)
+	err := scanUser(s.queryRowCtx(r.Context(), selectUserByEmailOrMobile, req.Target, req.Target), &u)
 	isNewUser := (err != nil)
 
 	resp := map[string]interface{}{
@@ -809,7 +859,7 @@ func (s *AuthService) handleDashboardAuthenticate(w http.ResponseWriter, r *http
 	}
 
 	var u User
-	err := scanUser(s.db.QueryRowContext(r.Context(), selectUserByEmailOrMobile, req.Target, req.Target), &u)
+	err := scanUser(s.queryRowCtx(r.Context(), selectUserByEmailOrMobile, req.Target, req.Target), &u)
 	if err != nil {
 		u = User{
 			ID:        NewUUID(),
@@ -820,7 +870,7 @@ func (s *AuthService) handleDashboardAuthenticate(w http.ResponseWriter, r *http
 			UpdatedAt: time.Now(),
 		}
 		insertQuery := `INSERT INTO auth_users (id, email, mobile, password_hash, full_name, plan_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-		_, _ = s.db.ExecContext(r.Context(), insertQuery, u.ID, u.Email, nil, "", u.FullName, u.PlanTier, u.CreatedAt, u.UpdatedAt)
+		_, _ = s.execCtx(r.Context(), insertQuery, u.ID, u.Email, nil, "", u.FullName, u.PlanTier, u.CreatedAt, u.UpdatedAt)
 	}
 
 	token := s.createSession(r.Context(), w, r, &u)
@@ -946,7 +996,7 @@ func (s *AuthService) handleMagicLinkVerify(w http.ResponseWriter, r *http.Reque
 	}
 
 	var u User
-	err := scanUser(s.db.QueryRowContext(r.Context(), selectUserByEmail, email), &u)
+	err := scanUser(s.queryRowCtx(r.Context(), selectUserByEmail, email), &u)
 
 	isNewUser := false
 	if err != nil {
@@ -959,7 +1009,7 @@ func (s *AuthService) handleMagicLinkVerify(w http.ResponseWriter, r *http.Reque
 			UpdatedAt: time.Now(),
 		}
 		insertQuery := `INSERT INTO auth_users (id, email, mobile, password_hash, full_name, plan_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-		_, insertErr := s.db.ExecContext(r.Context(), insertQuery, newUser.ID, newUser.Email, nil, "", newUser.FullName, newUser.PlanTier, newUser.CreatedAt, newUser.UpdatedAt)
+		_, insertErr := s.execCtx(r.Context(), insertQuery, newUser.ID, newUser.Email, nil, "", newUser.FullName, newUser.PlanTier, newUser.CreatedAt, newUser.UpdatedAt)
 		if insertErr != nil {
 			http.Error(w, "Auto-registration failed for magic link user", http.StatusInternalServerError)
 			return
@@ -1050,7 +1100,7 @@ func (s *AuthService) handleCreateAPIKey(w http.ResponseWriter, r *http.Request)
 	}
 
 	query := `INSERT INTO auth_api_keys (id, user_id, role, key_hash, key_display_prefix, key_suffix, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := s.db.ExecContext(r.Context(), query, k.ID, k.UserID, k.Role, k.KeyHash, k.KeyDisplayPrefix, k.KeySuffix, k.Name, k.CreatedAt); err != nil {
+	if _, err := s.execCtx(r.Context(), query, k.ID, k.UserID, k.Role, k.KeyHash, k.KeyDisplayPrefix, k.KeySuffix, k.Name, k.CreatedAt); err != nil {
 		http.Error(w, "Failed to create API key", http.StatusInternalServerError)
 		return
 	}
@@ -1078,7 +1128,7 @@ func (s *AuthService) handleListAPIKeys(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	rows, err := s.db.QueryContext(r.Context(),
+	rows, err := s.queryCtx(r.Context(),
 		`SELECT id, user_id, role, key_display_prefix, key_suffix, name, last_used_at, created_at FROM auth_api_keys WHERE user_id = ? ORDER BY created_at DESC`, u.ID)
 	if err != nil {
 		http.Error(w, "Query error", http.StatusInternalServerError)
@@ -1133,7 +1183,7 @@ func (s *AuthService) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request)
 	}
 
 	var keyHash string
-	err := s.db.QueryRowContext(r.Context(),
+	err := s.queryRowCtx(r.Context(),
 		`SELECT key_hash FROM auth_api_keys WHERE id = ? AND user_id = ?`, id, u.ID,
 	).Scan(&keyHash)
 	if err != nil {
@@ -1141,7 +1191,7 @@ func (s *AuthService) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if _, err := s.db.ExecContext(r.Context(),
+	if _, err := s.execCtx(r.Context(),
 		`DELETE FROM auth_api_keys WHERE id = ? AND user_id = ?`, id, u.ID,
 	); err != nil {
 		http.Error(w, "Delete failed", http.StatusInternalServerError)
@@ -1183,7 +1233,7 @@ func (s *AuthService) handleValidateAPIKey(w http.ResponseWriter, r *http.Reques
 
 	if inMemory {
 		go func() {
-			_, _ = s.db.Exec(`UPDATE auth_api_keys SET last_used_at = ? WHERE key_hash = ?`, time.Now(), req.KeyHash)
+			_, _ = s.exec(`UPDATE auth_api_keys SET last_used_at = ? WHERE key_hash = ?`, time.Now(), req.KeyHash)
 		}()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{
@@ -1194,7 +1244,7 @@ func (s *AuthService) handleValidateAPIKey(w http.ResponseWriter, r *http.Reques
 	}
 
 	var k APIKey
-	err := s.db.QueryRowContext(r.Context(),
+	err := s.queryRowCtx(r.Context(),
 		`SELECT id, user_id, role FROM auth_api_keys WHERE key_hash = ?`, req.KeyHash,
 	).Scan(&k.ID, &k.UserID, &k.Role)
 	if err != nil {
@@ -1207,7 +1257,7 @@ func (s *AuthService) handleValidateAPIKey(w http.ResponseWriter, r *http.Reques
 	s.mu.Unlock()
 
 	go func() {
-		_, _ = s.db.Exec(`UPDATE auth_api_keys SET last_used_at = ? WHERE key_hash = ?`, time.Now(), req.KeyHash)
+		_, _ = s.exec(`UPDATE auth_api_keys SET last_used_at = ? WHERE key_hash = ?`, time.Now(), req.KeyHash)
 	}()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1274,13 +1324,13 @@ func processOAuthUser(s *AuthService, ctx context.Context, w http.ResponseWriter
 	// Step 2: Resolve by existing linked provider identity
 	if providerUserID != "" {
 		var linkedUserID string
-		identErr := s.db.QueryRowContext(ctx,
+		identErr := s.queryRowCtx(ctx,
 			`SELECT user_id FROM auth_identities WHERE provider = ? AND provider_user_id = ?`,
 			provider, providerUserID,
 		).Scan(&linkedUserID)
 
 		if identErr == nil {
-			queryErr := scanUser(s.db.QueryRowContext(ctx, selectUserByID, linkedUserID), &u)
+			queryErr := scanUser(s.queryRowCtx(ctx, selectUserByID, linkedUserID), &u)
 			if queryErr == nil {
 				token := s.createSession(ctx, w, r, &u)
 				redirectOAuthUser(w, r, &u, token)
@@ -1290,7 +1340,7 @@ func processOAuthUser(s *AuthService, ctx context.Context, w http.ResponseWriter
 	}
 
 	// Step 3: Fall back to email lookup or auto-creation
-	emailErr := scanUser(s.db.QueryRowContext(ctx, selectUserByEmail, email), &u)
+	emailErr := scanUser(s.queryRowCtx(ctx, selectUserByEmail, email), &u)
 
 	if emailErr != nil {
 		if !isDashboard && isSocialSignupDisabled() {
@@ -1309,8 +1359,8 @@ func processOAuthUser(s *AuthService, ctx context.Context, w http.ResponseWriter
 			UpdatedAt: time.Now(),
 		}
 		insertQuery := `INSERT INTO auth_users (id, email, mobile, password_hash, full_name, avatar_url, plan_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-		_, insertErr := s.db.ExecContext(ctx, insertQuery,
-			newUser.ID, newUser.Email, "", "", newUser.FullName, avatarURL,
+		_, insertErr := s.execCtx(ctx, insertQuery,
+			newUser.ID, newUser.Email, nil, "", newUser.FullName, avatarURL,
 			newUser.PlanTier, newUser.CreatedAt, newUser.UpdatedAt,
 		)
 		if insertErr != nil {
@@ -1330,7 +1380,7 @@ func processOAuthUser(s *AuthService, ctx context.Context, w http.ResponseWriter
 			"full_name":  fullName,
 			"avatar_url": avatarURL,
 		})
-		if _, identInsertErr := s.db.ExecContext(ctx,
+		if _, identInsertErr := s.execCtx(ctx,
 			`INSERT OR IGNORE INTO auth_identities (id, user_id, provider, provider_user_id, identity_data, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 			NewUUID(), u.ID, provider, providerUserID, string(identityData), time.Now(),
 		); identInsertErr != nil {
@@ -1676,7 +1726,7 @@ func (s *AuthService) createSession(ctx context.Context, w http.ResponseWriter, 
 
 	sessID := NewUUID()
 	query := `INSERT INTO auth_sessions (id, user_id, token_hash, user_agent, ip_address, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-	_, _ = s.db.ExecContext(ctx, query, sessID, u.ID, tokenHash, userAgent, ip, expiresAt, time.Now())
+	_, _ = s.execCtx(ctx, query, sessID, u.ID, tokenHash, userAgent, ip, expiresAt, time.Now())
 
 	s.mu.Lock()
 	s.memorySessions[tokenHash] = u
@@ -1733,7 +1783,7 @@ func (s *AuthService) getAuthUser(r *http.Request) *User {
 
 	// 2. API key DB lookup
 	var k APIKey
-	if err := s.db.QueryRowContext(r.Context(), "SELECT user_id FROM auth_api_keys WHERE key_hash = ?", hash).Scan(&k.UserID); err == nil {
+	if err := s.queryRowCtx(r.Context(), "SELECT user_id FROM auth_api_keys WHERE key_hash = ?", hash).Scan(&k.UserID); err == nil {
 		return &User{ID: k.UserID}
 	}
 
@@ -1759,7 +1809,7 @@ func (s *AuthService) getAuthUser(r *http.Request) *User {
 	// 5. DB session lookup
 	var u User
 	query := `SELECT u.id, u.email, u.full_name, u.plan_tier FROM auth_sessions s JOIN auth_users u ON s.user_id = u.id WHERE s.token_hash = ?`
-	if err := s.db.QueryRowContext(r.Context(), query, hash).Scan(&u.ID, &u.Email, &u.FullName, &u.PlanTier); err != nil {
+	if err := s.queryRowCtx(r.Context(), query, hash).Scan(&u.ID, &u.Email, &u.FullName, &u.PlanTier); err != nil {
 		return nil
 	}
 

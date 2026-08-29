@@ -1,0 +1,35 @@
+{
+  "name": "@arcops-cloud/sdk",
+  "version": "1.0.0",
+  "description": "Official Unified TypeScript Client SDK for ArcOps Cloud Platform",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@connectrpc/connect": "^1.4.0",
+    "@connectrpc/connect-web": "^1.4.0",
+    "@bufbuild/protobuf": "^1.8.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  },
+  "keywords": [
+    "arcops",
+    "connectrpc",
+    "auth",
+    "database",
+    "storage",
+    "sdk"
+  ],
+  "author": "ArcOps Team",
+  "license": "MIT"
+}

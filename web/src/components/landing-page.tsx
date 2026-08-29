@@ -108,42 +108,38 @@ export function LandingPage() {
           <pre className="font-mono text-xs md:text-sm text-neutral-300 overflow-x-auto p-4 rounded-xl bg-[#0a0a0c] border border-neutral-900 leading-relaxed">
             {activeTab === "dbmux" && (
               <code>
-                <span className="text-purple-400">import</span> {"{"} DBMuxClient {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"@arcops/dbmux"</span>;{"\n\n"}
-                <span className="text-neutral-500">// Connect through central DBMux gateway with tenant isolation</span>{"\n"}
-                <span className="text-purple-400">const</span> db = <span className="text-purple-400">new</span> DBMuxClient({"{"} baseUrl: <span className="text-emerald-300">"http://localhost:8000/rpc"</span> {"}"});{"\n\n"}
-                <span className="text-purple-400">const</span> result = <span className="text-purple-400">await</span> db.postgres.query({"{"}{"\n"}
-                {"  "}sql: <span className="text-emerald-300">"SELECT * FROM telemetry_metrics ORDER BY created_at DESC;"</span>{"\n"}
-                {"}"});{"\n"}
+                <span className="text-purple-400">import</span> {"{"} createClient {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"@arcops-cloud/sdk"</span>;{"\n\n"}
+                <span className="text-neutral-500">// Connect through central ArcOps DBMux gateway with tenant isolation</span>{"\n"}
+                <span className="text-purple-400">const</span> arcops = createClient({"{"} gatewayUrl: <span className="text-emerald-300">"http://localhost:8000"</span>, apiKey: <span className="text-emerald-300">"arc_live_..."</span> {"}"});{"\n\n"}
+                <span className="text-purple-400">const</span> result = <span className="text-purple-400">await</span> arcops.db.query(<span className="text-emerald-300">"SELECT * FROM telemetry_metrics ORDER BY created_at DESC;"</span>);{"\n"}
                 <span className="text-neutral-500">// Result automatically routed to tenant DB db_user_&lt;tenant_id&gt; (~15ms)</span>
               </code>
             )}
             {activeTab === "buckstream" && (
               <code>
-                <span className="text-purple-400">import</span> {"{"} BuckStreamClient {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"buckstream-client"</span>;{"\n\n"}
+                <span className="text-purple-400">import</span> {"{"} createClient {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"@arcops-cloud/sdk"</span>;{"\n\n"}
                 <span className="text-neutral-500">// BuckStream S3 object broker with automatic tenant folder scoping</span>{"\n"}
-                <span className="text-purple-400">const</span> storage = <span className="text-purple-400">new</span> BuckStreamClient(<span className="text-emerald-300">"http://localhost:8000/api/storage"</span>, userToken);{"\n\n"}
-                <span className="text-purple-400">await</span> storage.Upload(fileObj, <span className="text-emerald-300">"avatar.png"</span>, <span className="text-emerald-300">"image/png"</span>);{"\n"}
-                <span className="text-neutral-500">// S3 Key isolated under: uploads/&lt;tenant_id&gt;/avatar.png</span>
+                <span className="text-purple-400">const</span> arcops = createClient({"{"} gatewayUrl: <span className="text-emerald-300">"http://localhost:8000"</span>, authToken: userToken {"}"});{"\n\n"}
+                <span className="text-purple-400">const</span> intent = <span className="text-purple-400">await</span> arcops.storage.getUploadIntent(<span className="text-emerald-300">"avatar.png"</span>, 1024);{"\n"}
+                <span className="text-neutral-500">// Evaluates size: &le;5MB -&gt; proxy stream upload, &gt;5MB -&gt; direct presigned PUT</span>
               </code>
             )}
             {activeTab === "arcauth" && (
               <code>
-                <span className="text-purple-400">import</span> {"{"} ArcAuth {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"@arcops/auth"</span>;{"\n\n"}
+                <span className="text-purple-400">import</span> {"{"} createClient {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"@arcops-cloud/sdk"</span>;{"\n\n"}
                 <span className="text-neutral-500">// Passwordless Email OTP & 1-Click OAuth identity engine</span>{"\n"}
-                <span className="text-purple-400">const</span> auth = <span className="text-purple-400">new</span> ArcAuth({"{"} endpoint: <span className="text-emerald-300">"http://localhost:8000/api/auth"</span> {"}"});{"\n\n"}
-                <span className="text-purple-400">await</span> auth.sendOTP({"{"} email: <span className="text-emerald-300">"user@company.com"</span> {"}"});{"\n"}
-                <span className="text-purple-400">const</span> session = <span className="text-purple-400">await</span> auth.verifyOTP({"{"} code: <span className="text-emerald-300">"123456"</span> {"}"});{"\n"}
+                <span className="text-purple-400">const</span> arcops = createClient({"{"} gatewayUrl: <span className="text-emerald-300">"http://localhost:8000"</span> {"}"});{"\n\n"}
+                <span className="text-purple-400">await</span> arcops.auth.sendOTP({"{"} recipient: <span className="text-emerald-300">"user@company.com"</span> {"}"});{"\n"}
+                <span className="text-purple-400">const</span> session = <span className="text-purple-400">await</span> arcops.auth.verifyOTP({"{"} recipient: <span className="text-emerald-300">"user@company.com"</span>, code: <span className="text-emerald-300">"123456"</span> {"}"});{"\n"}
                 <span className="text-neutral-500">// Returns signed multi-tenant JWT with tenant_id claims</span>
               </code>
             )}
             {activeTab === "frontedge" && (
               <code>
-                <span className="text-purple-400">import</span> {"{"} FrontedgeDeployer {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"@arcops/frontedge"</span>;{"\n\n"}
-                <span className="text-neutral-500">// Deploy web apps & AI code builder projects to the global edge</span>{"\n"}
-                <span className="text-purple-400">const</span> deployment = <span className="text-purple-400">await</span> FrontedgeDeployer.deploy({"{"}{"\n"}
-                {"  "}projectDir: <span className="text-emerald-300">"./dist"</span>,{"\n"}
-                {"  "}domain: <span className="text-emerald-300">"my-app.frontedge.app"</span>,{"\n"}
-                {"}"});{"\n"}
+                <span className="text-purple-400">import</span> {"{"} createClient {"}"} <span className="text-purple-400">from</span> <span className="text-emerald-300">"@arcops-cloud/sdk"</span>;{"\n\n"}
+                <span className="text-neutral-500">// Trigger web app builds & project deployments to the global edge</span>{"\n"}
+                <span className="text-purple-400">const</span> arcops = createClient({"{"} gatewayUrl: <span className="text-emerald-300">"http://localhost:8000"</span> {"}"});{"\n\n"}
+                <span className="text-purple-400">const</span> build = <span className="text-purple-400">await</span> arcops.deploy.triggerBuild({"{"} projectId: <span className="text-emerald-300">"prj_123"</span>, branch: <span className="text-emerald-300">"main"</span> {"}"});{"\n"}
                 <span className="text-neutral-500">// Instant global SSL edge routing & asset distribution</span>
               </code>
             )}

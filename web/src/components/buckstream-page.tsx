@@ -303,19 +303,19 @@ jobs:
 
             <div className="space-y-3 pt-1">
               <div
-                onClick={() => handleCopy("npm install buckstream-client", "sdk-npm")}
-                className="flex items-center justify-between px-4 py-3 rounded-xl bg-black/90 border border-zinc-800 font-mono text-sm text-[#38bdf8] cursor-pointer hover:border-zinc-700 transition-colors font-bold"
+                onClick={() => handleCopy("npm install git+https://github.com/Parthtiw710/Arcops_1.0.git#main:Arcops_1.0/sdk/ts", "sdk-npm")}
+                className="flex items-center justify-between px-4 py-3 rounded-xl bg-black/90 border border-zinc-800 font-mono text-xs text-[#38bdf8] cursor-pointer hover:border-zinc-700 transition-colors font-bold overflow-x-auto"
               >
-                <span>npm install buckstream-client</span>
-                {copiedCmd === "sdk-npm" ? <Check className="size-4 text-emerald-400" /> : <Copy className="size-4 text-zinc-500" />}
+                <span>npm install git+https://github.com/Parthtiw710/Arcops_1.0.git#main:Arcops_1.0/sdk/ts</span>
+                {copiedCmd === "sdk-npm" ? <Check className="size-4 text-emerald-400 shrink-0" /> : <Copy className="size-4 text-zinc-500 shrink-0" />}
               </div>
 
               <div
-                onClick={() => handleCopy("pip install buckstream-client", "sdk-pip")}
-                className="flex items-center justify-between px-4 py-3 rounded-xl bg-black/90 border border-zinc-800 font-mono text-sm text-[#06b6d4] cursor-pointer hover:border-zinc-700 transition-colors font-bold"
+                onClick={() => handleCopy("pip install git+https://github.com/Parthtiw710/Arcops_1.0.git#subdirectory=Arcops_1.0/sdk/python", "sdk-pip")}
+                className="flex items-center justify-between px-4 py-3 rounded-xl bg-black/90 border border-zinc-800 font-mono text-xs text-[#06b6d4] cursor-pointer hover:border-zinc-700 transition-colors font-bold overflow-x-auto"
               >
-                <span>pip install buckstream-client</span>
-                {copiedCmd === "sdk-pip" ? <Check className="size-4 text-emerald-400" /> : <Copy size={4} className="text-zinc-500" />}
+                <span>pip install git+https://github.com/Parthtiw710/Arcops_1.0.git#subdirectory=Arcops_1.0/sdk/python</span>
+                {copiedCmd === "sdk-pip" ? <Check className="size-4 text-emerald-400 shrink-0" /> : <Copy className="size-4 text-zinc-500 shrink-0" />}
               </div>
             </div>
           </div>

@@ -24,6 +24,14 @@ on:
       - '**.docx'
       - 'LICENSE'
       - 'docs/**'
+      - '**/sdk/**'
+      - '**/sdk/ts/**'
+      - '**/sdk/python/**'
+      - '**/sdk/go/**'
+      - '**/sdk/node/**'
+      - '**/sdk/java/**'
+      - '.gitignore'
+      - '.oxlintrc.json'
   pull_request:
     branches: [ main, master ]
     paths-ignore:
@@ -46,6 +54,14 @@ on:
       - '**.docx'
       - 'LICENSE'
       - 'docs/**'
+      - '**/sdk/**'
+      - '**/sdk/ts/**'
+      - '**/sdk/python/**'
+      - '**/sdk/go/**'
+      - '**/sdk/node/**'
+      - '**/sdk/java/**'
+      - '.gitignore'
+      - '.oxlintrc.json'
 
 permissions:
   contents: read
