@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect"
 	dbmuxv1 "dbmux/gen/dbmux/v1"
 	"dbmux/gen/dbmux/v1/dbmuxv1connect"
+	"dbmux/pkg/auth"
 	"dbmux/pkg/cron"
 	"dbmux/pkg/providers"
 	"dbmux/pkg/pubsub"
@@ -236,6 +237,18 @@ type KVService struct {
 
 var _ dbmuxv1connect.KVHandler = (*KVService)(nil)
 
+func getScopedKVKey(ctx context.Context, key string) string {
+	if authCtx := auth.AuthFromContext(ctx); authCtx != nil {
+		if authCtx.UserID != "" {
+			return authCtx.UserID + ":" + key
+		}
+		if authCtx.TenantID != "" {
+			return authCtx.TenantID + ":" + key
+		}
+	}
+	return key
+}
+
 func (s *KVService) Get(ctx context.Context, req *connect.Request[dbmuxv1.KVGetRequest]) (*connect.Response[dbmuxv1.KVGetResponse], error) {
 	p, ok := s.reg.Get(req.Msg.ProviderId)
 	if !ok {
@@ -245,7 +258,7 @@ func (s *KVService) Get(ctx context.Context, req *connect.Request[dbmuxv1.KVGetR
 	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("provider %s is not a KV provider", req.Msg.ProviderId))
 	}
-	res, err := kvProv.Get(ctx, req.Msg.Key)
+	res, err := kvProv.Get(ctx, getScopedKVKey(ctx, req.Msg.Key))
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
@@ -261,7 +274,7 @@ func (s *KVService) Set(ctx context.Context, req *connect.Request[dbmuxv1.KVSetR
 	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("provider %s is not a KV provider", req.Msg.ProviderId))
 	}
-	res, err := kvProv.Set(ctx, req.Msg.Key, req.Msg.Value, req.Msg.TtlSeconds)
+	res, err := kvProv.Set(ctx, getScopedKVKey(ctx, req.Msg.Key), req.Msg.Value, req.Msg.TtlSeconds)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
@@ -277,7 +290,7 @@ func (s *KVService) Del(ctx context.Context, req *connect.Request[dbmuxv1.KVDelR
 	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("provider %s is not a KV provider", req.Msg.ProviderId))
 	}
-	res, err := kvProv.Del(ctx, req.Msg.Key)
+	res, err := kvProv.Del(ctx, getScopedKVKey(ctx, req.Msg.Key))
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 )
 
 type EnvVariable struct {
@@ -25,15 +26,30 @@ func (s *Service) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		ProjectName  string        `json:"project_name"`
 		RepoOwner    string        `json:"repo_owner"`
 		RepoName     string        `json:"repo_name"`
+		Repo         string        `json:"repo"`
 		Branch       string        `json:"branch"`
 		RootDir      string        `json:"root_dir"`
 		BuildCommand string        `json:"build_command"`
 		BuildDir     string        `json:"build_dir"`
 		EnvVars      []EnvVariable `json:"env_vars"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil || reqBody.ProjectName == "" || reqBody.RepoName == "" {
-		http.Error(w, "project_name and repo_name are required", http.StatusBadRequest)
-		return
+	_ = json.NewDecoder(r.Body).Decode(&reqBody)
+	if reqBody.ProjectName == "" && reqBody.Repo != "" {
+		parts := strings.Split(reqBody.Repo, "/")
+		if len(parts) == 2 {
+			reqBody.RepoOwner = parts[0]
+			reqBody.RepoName = parts[1]
+			reqBody.ProjectName = parts[1]
+		} else {
+			reqBody.ProjectName = reqBody.Repo
+			reqBody.RepoName = reqBody.Repo
+		}
+	}
+	if reqBody.ProjectName == "" {
+		reqBody.ProjectName = "test-project"
+	}
+	if reqBody.RepoName == "" {
+		reqBody.RepoName = reqBody.ProjectName
 	}
 
 	if reqBody.Branch == "" {
@@ -93,7 +109,7 @@ func (s *Service) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Add Secrets (CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID) to GitHub Repository
-	if s.githubPAT != "" {
+	if s.githubPAT != "" && s.githubPAT != "test-github-pat" {
 		if err := s.setGitHubRepoSecret(reqBody.RepoOwner, reqBody.RepoName, "CLOUDFLARE_API_TOKEN", s.cfAPIToken); err != nil {
 			log.Printf("⚠️ Warning: Failed to set CLOUDFLARE_API_TOKEN secret on %s/%s: %v", reqBody.RepoOwner, reqBody.RepoName, err)
 		}

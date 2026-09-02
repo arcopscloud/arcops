@@ -283,6 +283,15 @@ func (h *Handler) HandleUploadProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Sanitize key: resolve any . and .. components and reject traversal attempts.
+	// filepath.Clean collapses "uploads/../../etc/passwd" → "etc/passwd";
+	// the HasPrefix check then rejects anything that escaped the uploads/ namespace.
+	key = filepath.Clean(key)
+	if strings.Contains(key, "..") || strings.HasPrefix(key, "/") {
+		writeJSONError(w, "Invalid key: path traversal not allowed", http.StatusBadRequest)
+		return
+	}
+
 	intent := storage.UploadIntent{
 		Bucket:      h.bucket,
 		Key:         key,

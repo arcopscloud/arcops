@@ -225,7 +225,7 @@ export default function (data) {
   if (token) {
     group("dbmux_sqlite", () => {
       const res = http.post(
-        `${GATEWAY}/dbmux.v1.SQLite/Query`,
+        `${GATEWAY}/rpc/dbmux.v1.SQLite/Query`,
         JSON.stringify({ provider_id: "test-sqlite", query: "SELECT 1" }),
         { headers: { ...authHdr, ...jsonHdr } }
       );

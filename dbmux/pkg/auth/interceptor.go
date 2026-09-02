@@ -54,6 +54,13 @@ func NewAuthInterceptor(anonKey, serviceRoleKey, jwtSecret string) connect.Unary
 			// If no keys configured in server env (dev mode), grant admin access by default
 			if anonKey == "" && serviceRoleKey == "" {
 				authCtx.IsAdmin = true
+				if authHeader != "" {
+					if claims, err := ParseAndVerifyJWT(authHeader, jwtSecret); err == nil {
+						authCtx.IsAuthenticated = true
+						authCtx.UserID = claims.Sub
+						authCtx.TenantID = claims.TenantID
+					}
+				}
 				return next(WithAuthContext(ctx, authCtx), req)
 			}
 

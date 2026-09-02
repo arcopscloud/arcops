@@ -32,8 +32,9 @@ func CorsMiddleware(next http.Handler) http.Handler {
 		} else {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		}
+		w.Header().Set("Alt-Svc", `h3=":8000"; ma=86400`)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-DBMux-Key, Connect-Protocol-Version, Connect-Timeout-Ms, Grpc-Timeout, X-Grpc-Web, X-User-ID, X-Admin-Key, X-Auth-Scope")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-DBMux-Key, X-BYODB-DSN, Connect-Protocol-Version, Connect-Timeout-Ms, Grpc-Timeout, X-Grpc-Web, X-Tenant-ID, X-User-ID, X-Hub-Signature-256")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)

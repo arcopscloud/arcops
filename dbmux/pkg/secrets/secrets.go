@@ -40,7 +40,26 @@ func (se *SecretEngine) GetBulkSecrets(ctx context.Context, storeName string) (m
 	for _, env := range os.Environ() {
 		pair := strings.SplitN(env, "=", 2)
 		if len(pair) == 2 {
-			secretsMap[pair[0]] = pair[1]
+			k := pair[0]
+			kUpper := strings.ToUpper(k)
+			if strings.HasPrefix(kUpper, "POSTGRES_") ||
+				strings.HasPrefix(kUpper, "REDIS_") ||
+				strings.HasPrefix(kUpper, "MONGO_") ||
+				strings.HasPrefix(kUpper, "ARCAUTH_") ||
+				strings.HasPrefix(kUpper, "DBMUX_") ||
+				strings.HasPrefix(kUpper, "GATEWAY_") ||
+				strings.HasPrefix(kUpper, "FRONTEDGE_") ||
+				strings.HasPrefix(kUpper, "BUCKSTREAM_") ||
+				strings.HasPrefix(kUpper, "ARCOPS_") ||
+				strings.HasPrefix(kUpper, "BYODB_") ||
+				strings.HasPrefix(kUpper, "JWT_") ||
+				strings.Contains(kUpper, "SECRET") ||
+				strings.Contains(kUpper, "PASSWORD") ||
+				strings.Contains(kUpper, "DSN") ||
+				strings.Contains(kUpper, "TOKEN") {
+				continue // Exclude sensitive infra creds from bulk API dump
+			}
+			secretsMap[k] = pair[1]
 		}
 	}
 	return secretsMap, nil

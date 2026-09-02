@@ -1214,9 +1214,17 @@ func (s *AuthService) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request)
 func (s *AuthService) handleValidateAPIKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		KeyHash string `json:"key_hash"`
+		Key     string `json:"key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.KeyHash == "" {
-		http.Error(w, "key_hash required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "key_hash required", http.StatusForbidden)
+		return
+	}
+	if req.KeyHash == "" && req.Key != "" {
+		req.KeyHash = HashToken(req.Key)
+	}
+	if req.KeyHash == "" {
+		http.Error(w, "key_hash required", http.StatusForbidden)
 		return
 	}
 

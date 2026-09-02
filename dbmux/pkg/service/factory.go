@@ -104,6 +104,7 @@ func AutoRegisterEnvProviders(ctx context.Context, reg *registry.Registry) {
 		category dbmuxv1.DBCategory
 	}{
 		{"POSTGRES_DSN", "test-postgres", dbmuxv1.DBCategory_DB_CATEGORY_POSTGRES},
+		{"POSTGRES_DSN", "postgres", dbmuxv1.DBCategory_DB_CATEGORY_POSTGRES},
 		{"MYSQL_DSN", "test-mysql", dbmuxv1.DBCategory_DB_CATEGORY_MYSQL},
 		{"REDIS_DSN", "test-redis", dbmuxv1.DBCategory_DB_CATEGORY_REDIS},
 		{"MONGO_DSN", "test-mongo", dbmuxv1.DBCategory_DB_CATEGORY_MONGO},

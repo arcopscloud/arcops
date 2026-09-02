@@ -68,10 +68,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to initialize ArcAuth proxy: %v", err)
 	}
+	mux.HandleFunc("/api/auth/keys/validate", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Public key validation endpoint is blocked", http.StatusForbidden)
+	})
 	mux.Handle("/api/auth/", pkg.CorsMiddleware(pkg.RateLimitMiddleware(arcauthProxy)))
 	mux.Handle("/api/auth", pkg.CorsMiddleware(pkg.RateLimitMiddleware(arcauthProxy)))
 
-	// 3. DBMux ConnectRPC Proxy (/rpc/* and /dbmux.v1.*) — Enforce Auth
+	// 3. DBMux ConnectRPC Proxy (/rpc/*, /dbmux.v1.*, and /api/dbmux/*) — Enforce Auth
 	dbmuxProxy, err := pkg.CreateReverseProxy(cfg.DBMuxURL)
 	if err != nil {
 		log.Fatalf("Failed to initialize DBMux proxy: %v", err)
@@ -79,6 +82,8 @@ func main() {
 	mux.Handle("/rpc/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/rpc", dbmuxProxy)))))
 	mux.Handle("/rpc", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/rpc", dbmuxProxy)))))
 	mux.Handle("/dbmux.v1.", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(dbmuxProxy))))
+	mux.Handle("/api/dbmux/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/api/dbmux", dbmuxProxy)))))
+	mux.Handle("/api/dbmux", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/api/dbmux", dbmuxProxy)))))
 
 	// 4. BuckStream S3 Storage Proxy (/api/storage/*) — Enforce Auth
 	buckstreamProxy, err := pkg.CreateBuckStreamProxy(cfg)
@@ -88,19 +93,27 @@ func main() {
 	mux.Handle("/api/storage/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/api/storage", buckstreamProxy)))))
 	mux.Handle("/api/storage", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/api/storage", buckstreamProxy)))))
 
-	// 5. Frontedge Cloudflare Pages Deployer Proxy (/api/frontedge/*) — Enforce Auth
+	// 5. Frontedge Cloudflare Pages Deployer Proxy (/api/frontedge/* and /api/projects) — Enforce Auth
 	frontedgeProxy, err := pkg.CreateReverseProxy(cfg.FrontedgeURL)
 	if err != nil {
 		log.Fatalf("Failed to initialize Frontedge proxy: %v", err)
 	}
 	mux.Handle("/api/frontedge/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
 	mux.Handle("/api/frontedge", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
+	mux.Handle("/api/projects/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
+	mux.Handle("/api/projects", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
 
-	// 6. OpenTelemetry Ingestion
+	// 6. OpenTelemetry & BYODB Ingestion
 	mux.Handle("/api/telemetry", pkg.CorsMiddleware(pkg.HandleTelemetryIngest(cfg)))
+	mux.Handle("/api/gateway/register-db", pkg.CorsMiddleware(pkg.HandleRegisterDB(cfg)))
 
-	log.Printf("[Single-User Gateway] Running on http://0.0.0.0:%s", cfg.Port)
-	if err := http.ListenAndServe(":"+cfg.Port, pkg.RecoveryMiddleware(mux)); err != nil {
+	rootHandler := pkg.AltSvcMiddleware(cfg.Port, pkg.RecoveryMiddleware(mux))
+
+	// Launch background HTTP/3 QUIC listener on UDP :<port>
+	pkg.StartQUICServer(cfg.Port, rootHandler)
+
+	log.Printf("🚀 [Gateway] Microservice running on http://0.0.0.0:%s (TCP + HTTP/3 QUIC UDP)", cfg.Port)
+	if err := http.ListenAndServe(":"+cfg.Port, rootHandler); err != nil {
 		log.Fatalf("Server error: %v", err)
 	}
 }

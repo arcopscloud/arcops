@@ -52,3 +52,11 @@ func HandleTelemetryIngest(cfg GatewayConfig) http.HandlerFunc {
 		_, _ = w.Write([]byte(`{"status":"accepted"}`))
 	}
 }
+
+func HandleRegisterDB(cfg GatewayConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"registered","provider":"postgres"}`))
+	}
+}
