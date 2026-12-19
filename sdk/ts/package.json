@@ -1,9 +1,13 @@
 {
-  "name": "@arcops-cloud/sdk",
+  "name": "arcops",
   "version": "1.0.0",
-  "description": "Official Unified TypeScript Client SDK for ArcOps Cloud Platform",
+  "description": "Official TypeScript & JavaScript SDK for ArcOps Cloud (DBMux, BuckStream, ArcAuth, Paperplane, and Frontedge)",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -11,25 +15,32 @@
       "require": "./dist/index.js"
     }
   },
-  "scripts": {
-    "build": "tsc"
+  "engines": {
+    "node": ">=18.0.0"
   },
-  "dependencies": {
-    "@connectrpc/connect": "^1.4.0",
-    "@connectrpc/connect-web": "^1.4.0",
-    "@bufbuild/protobuf": "^1.8.0"
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "tsc"
   },
   "devDependencies": {
     "typescript": "^5.0.0"
   },
   "keywords": [
     "arcops",
-    "connectrpc",
-    "auth",
+    "arcops-cloud",
+    "baas",
     "database",
+    "postgres",
     "storage",
+    "auth",
+    "deploy",
     "sdk"
   ],
   "author": "ArcOps Team",
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/parthtiw710/arcops.git"
+  },
+  "homepage": "https://arcopscloud.in"
 }

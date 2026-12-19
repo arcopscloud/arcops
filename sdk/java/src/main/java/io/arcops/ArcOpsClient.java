@@ -1,15 +1,20 @@
 package io.arcops;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 public class ArcOpsClient {
+    public static final String DEFAULT_GATEWAY_URL = "https://api.arcopscloud.in";
+
     private final String gatewayUrl;
     private final String apiKey;
     private final String authToken;
+    private final String tenantId;
     private final String serviceRoleKey;
     private final HttpClient httpClient;
 
@@ -25,9 +30,15 @@ public class ArcOpsClient {
     public final DeployModule deploy;
 
     public ArcOpsClient(String gatewayUrl, String apiKey, String authToken, String serviceRoleKey) {
-        this.gatewayUrl = gatewayUrl.replaceAll("/$", "");
+        this(gatewayUrl, apiKey, authToken, null, serviceRoleKey);
+    }
+
+    public ArcOpsClient(String gatewayUrl, String apiKey, String authToken, String tenantId, String serviceRoleKey) {
+        String rawUrl = (gatewayUrl == null || gatewayUrl.isBlank()) ? DEFAULT_GATEWAY_URL : gatewayUrl;
+        this.gatewayUrl = rawUrl.replaceAll("/$", "");
         this.apiKey = apiKey;
         this.authToken = authToken;
+        this.tenantId = tenantId;
         this.serviceRoleKey = serviceRoleKey;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
@@ -45,6 +56,10 @@ public class ArcOpsClient {
         this.deploy = new DeployModule(this);
     }
 
+    private static String encode(String s) {
+        return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8);
+    }
+
     public String request(String method, String path, String jsonBody) throws Exception {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(gatewayUrl + path))
@@ -58,9 +73,20 @@ public class ArcOpsClient {
             builder.GET();
         }
 
-        if (apiKey != null) builder.header("X-Anon-Key", apiKey);
-        if (serviceRoleKey != null) builder.header("X-Service-Role-Key", serviceRoleKey);
-        if (authToken != null) builder.header("Authorization", "Bearer " + authToken);
+        String effectiveKey = (apiKey != null && !apiKey.isEmpty()) ? apiKey : serviceRoleKey;
+        if (effectiveKey != null && !effectiveKey.isEmpty()) {
+            builder.header("apikey", effectiveKey);
+            if ((serviceRoleKey != null && !serviceRoleKey.isEmpty()) || effectiveKey.startsWith("admin_")) {
+                builder.header("X-Admin-Key", effectiveKey);
+                builder.header("X-Service-Role-Key", effectiveKey);
+            } else if (effectiveKey.startsWith("sbx_")) {
+                builder.header("X-Sandbox-Key", effectiveKey);
+            } else {
+                builder.header("X-Anon-Key", effectiveKey);
+            }
+        }
+        if (tenantId != null && !tenantId.isEmpty()) builder.header("X-Tenant-ID", tenantId);
+        if (authToken != null && !authToken.isEmpty()) builder.header("Authorization", "Bearer " + authToken);
 
         HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() >= 400) {
@@ -90,10 +116,10 @@ public class ArcOpsClient {
         private final ArcOpsClient client;
         public DBModule(ArcOpsClient client) { this.client = client; }
         public String query(String sql) throws Exception {
-            return client.connectCall("/dbmux.v1.Postgres/Query", "{\"sql\":\"" + sql + "\"}");
+            return client.connectCall("/dbmux.v1.Postgres/Query", "{\"query\":\"" + sql + "\"}");
         }
         public String exec(String sql) throws Exception {
-            return client.connectCall("/dbmux.v1.Postgres/Exec", "{\"sql\":\"" + sql + "\"}");
+            return client.connectCall("/dbmux.v1.Postgres/Exec", "{\"query\":\"" + sql + "\"}");
         }
     }
 
@@ -112,7 +138,7 @@ public class ArcOpsClient {
         private final ArcOpsClient client;
         public StateModule(ArcOpsClient client) { this.client = client; }
         public String save(String key, String value) throws Exception {
-            return client.connectCall("/dbmux.v1.State/SaveState", "{\"key\":\"" + key + "\",\"value\":\"" + value + "\"}");
+            return client.connectCall("/dbmux.v1.State/SaveState", "{\"store_name\":\"default\",\"key\":\"" + key + "\",\"value_json\":\"" + value + "\"}");
         }
     }
 
@@ -128,7 +154,7 @@ public class ArcOpsClient {
         private final ArcOpsClient client;
         public PubSubModule(ArcOpsClient client) { this.client = client; }
         public String publish(String channel, String payload) throws Exception {
-            return client.connectCall("/dbmux.v1.PubSub/Publish", "{\"channel\":\"" + channel + "\",\"payload\":\"" + payload + "\"}");
+            return client.connectCall("/dbmux.v1.PubSub/Publish", "{\"topic\":\"" + channel + "\",\"payload\":\"" + payload + "\"}");
         }
     }
 
@@ -136,7 +162,7 @@ public class ArcOpsClient {
         private final ArcOpsClient client;
         public SecretModule(ArcOpsClient client) { this.client = client; }
         public String getSecret(String key) throws Exception {
-            return client.connectCall("/dbmux.v1.Secret/GetSecret", "{\"key\":\"" + key + "\"}");
+            return client.connectCall("/dbmux.v1.Secret/GetSecret", "{\"store_name\":\"env\",\"secret_key\":\"" + key + "\"}");
         }
     }
 
@@ -144,7 +170,7 @@ public class ArcOpsClient {
         private final ArcOpsClient client;
         public CronModule(ArcOpsClient client) { this.client = client; }
         public String registerCron(String cronName, String cronExpr, String payload) throws Exception {
-            return client.connectCall("/dbmux.v1.Cron/RegisterCron", "{\"cron_name\":\"" + cronName + "\",\"cron_expr\":\"" + cronExpr + "\",\"payload\":\"" + payload + "\"}");
+            return client.connectCall("/dbmux.v1.Cron/RegisterCron", "{\"cron_id\":\"" + cronName + "\",\"schedule\":\"" + cronExpr + "\",\"payload_json\":\"" + payload + "\"}");
         }
     }
 
@@ -152,21 +178,21 @@ public class ArcOpsClient {
         private final ArcOpsClient client;
         public StorageModule(ArcOpsClient client) { this.client = client; }
         public String upload(String fileKey, long size) throws Exception {
-            return client.request("POST", "/api/storage/intent", "{\"filename\":\"" + fileKey + "\",\"size\":" + size + "}");
+            return client.request("POST", "/api/storage/api/upload-intent", "{\"filename\":\"" + fileKey + "\",\"size\":" + size + "}");
         }
         public String download(String fileKey) {
-            return client.gatewayUrl + "/api/storage/download/" + fileKey;
+            return client.gatewayUrl + "/api/storage/api/download/" + fileKey;
         }
         public String list(String prefix) throws Exception {
-            return client.request("GET", "/api/storage/list?prefix=" + prefix, null);
+            return client.request("GET", "/api/storage/api/list?prefix=" + encode(prefix), null);
         }
         public String delete(String fileKey) throws Exception {
-            return client.request("DELETE", "/api/storage/delete/" + fileKey, null);
+            return client.request("DELETE", "/api/storage/api/delete?key=" + encode(fileKey), null);
         }
 
         public String getUploadIntent(String fileKey) throws Exception { return upload(fileKey, 1024); }
         public String getDownloadUrl(String fileKey) { return download(fileKey); }
-        public String downloadFile(String fileKey) throws Exception { return client.request("GET", "/api/storage/download/" + fileKey, null); }
+        public String downloadFile(String fileKey) throws Exception { return client.request("GET", "/api/storage/api/download/" + fileKey, null); }
         public String listFiles(String prefix) throws Exception { return list(prefix); }
         public String deleteFile(String fileKey) throws Exception { return delete(fileKey); }
     }
@@ -174,9 +200,9 @@ public class ArcOpsClient {
     public static class DeployModule {
         private final ArcOpsClient client;
         public DeployModule(ArcOpsClient client) { this.client = client; }
-        public String listProjects() throws Exception { return client.request("GET", "/api/frontedge/projects", null); }
+        public String listProjects() throws Exception { return client.request("GET", "/api/projects", null); }
         public String triggerBuild(String projectId, String branch) throws Exception {
-            return client.request("POST", "/api/frontedge/builds", "{\"project_id\":\"" + projectId + "\",\"branch\":\"" + branch + "\"}");
+            return client.request("POST", "/api/projects/" + encode(projectId) + "/deploy", "{\"branch\":\"" + branch + "\"}");
         }
     }
 }

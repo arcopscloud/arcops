@@ -144,6 +144,12 @@ func NewAuthService(dbDSN string, redisURL string) (*AuthService, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open arcauth database: %w", err)
 	}
+	if isPostgres {
+		db.SetMaxOpenConns(25)
+		db.SetMaxIdleConns(15)
+		db.SetConnMaxIdleTime(5 * time.Minute)
+		db.SetConnMaxLifetime(30 * time.Minute)
+	}
 
 	if err := initSchema(db, isPostgres); err != nil {
 		log.Printf("[ArcAuth] Schema init note: %v", err)
@@ -192,15 +198,30 @@ func selectEmailAdapter() OTPAdapter {
 			FromAddr: os.Getenv("SMTP_FROM"),
 		}
 	}
-	return &ResendEmailAdapter{
-		APIKey:   os.Getenv("RESEND_API_KEY"),
-		FromAddr: os.Getenv("RESEND_FROM"),
+	if provider == "resend" || (os.Getenv("RESEND_API_KEY") != "" && provider != "paperplane") {
+		return &ResendEmailAdapter{
+			APIKey:   os.Getenv("RESEND_API_KEY"),
+			FromAddr: os.Getenv("RESEND_FROM"),
+		}
+	}
+
+	// Default turnkey out-of-the-box provider: Paperplane Email (AWS SES via Serverless Lambda)
+	from := os.Getenv("PAPERPLANE_FROM")
+	if from == "" {
+		from = "noreply@arcopscloud.in"
+	}
+	return &PaperplaneEmailAdapter{
+		BaseURL:   resolvePaperplaneURL(""),
+		SecretKey: resolvePaperplaneSecret(""),
+		FromAddr:  from,
 	}
 }
 
 func selectSMSAdapter() OTPAdapter {
 	provider := strings.ToLower(os.Getenv("SMS_PROVIDER"))
 	switch provider {
+	case "mock":
+		return &MockOTPAdapter{}
 	case "twilio":
 		fromPhone := os.Getenv("TWILIO_FROM_PHONE")
 		if fromPhone == "" {
@@ -234,7 +255,11 @@ func selectSMSAdapter() OTPAdapter {
 			Sender: os.Getenv("TEXTLOCAL_SENDER"),
 		}
 	default:
-		return &MockOTPAdapter{}
+		// Default turnkey out-of-the-box provider: Paperplane WhatsApp / SMS
+		return &PaperplaneWhatsAppAdapter{
+			BaseURL:   resolvePaperplaneURL(""),
+			SecretKey: resolvePaperplaneSecret(""),
+		}
 	}
 }
 
@@ -291,6 +316,33 @@ func initSchema(db *sql.DB, isPostgres bool) error {
 		ip_address VARCHAR(45),
 		expires_at TIMESTAMP NOT NULL,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS tenant_payment_configs (
+		tenant_id VARCHAR(64) PRIMARY KEY,
+		provider VARCHAR(32) NOT NULL DEFAULT 'razorpay',
+		public_key TEXT NOT NULL,
+		encrypted_secret_key TEXT NOT NULL,
+		webhook_secret TEXT,
+		currency VARCHAR(16) DEFAULT 'INR',
+		is_live INT DEFAULT 0,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS tenant_orders (
+		order_id VARCHAR(128) PRIMARY KEY,
+		tenant_id VARCHAR(64) NOT NULL,
+		provider VARCHAR(32) NOT NULL,
+		amount_units REAL NOT NULL,
+		currency VARCHAR(16) NOT NULL,
+		customer_email VARCHAR(255),
+		customer_phone VARCHAR(64),
+		status VARCHAR(32) DEFAULT 'CREATED',
+		transaction_id VARCHAR(255),
+		metadata TEXT DEFAULT '{}',
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		paid_at TIMESTAMP NULL
 	);`
 	_, err := db.Exec(schema)
 	return err
@@ -337,6 +389,29 @@ func (s *AuthService) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/auth/keys", s.handleDeleteAPIKey)
 	// Internal endpoint called by the gateway — not exposed publicly.
 	mux.HandleFunc("POST /api/auth/keys/validate", s.handleValidateAPIKey)
+
+	// Turnkey Payments (Stripe & Razorpay Checkout - Unified Routes & Headers)
+	mux.HandleFunc("POST /api/tenant/payments/checkout", s.handleTenantCheckout)
+	mux.HandleFunc("POST /api/v1/payments/checkout", s.handleTenantCheckout)
+	mux.HandleFunc("POST /api/v1/tenant/payments/checkout", s.handleTenantCheckout)
+	mux.HandleFunc("POST /api/payments/checkout", s.handleTenantCheckout)
+
+	mux.HandleFunc("POST /api/tenant/payments/verify", s.handleTenantVerify)
+	mux.HandleFunc("POST /api/v1/payments/verify", s.handleTenantVerify)
+	mux.HandleFunc("POST /api/v1/tenant/payments/verify", s.handleTenantVerify)
+	mux.HandleFunc("POST /api/payments/verify", s.handleTenantVerify)
+
+	mux.HandleFunc("POST /api/tenant/payments/config", s.handleSetTenantPaymentConfig)
+	mux.HandleFunc("POST /api/v1/tenant/payments/config", s.handleSetTenantPaymentConfig)
+	mux.HandleFunc("POST /api/payments/config", s.handleSetTenantPaymentConfig)
+
+	mux.HandleFunc("GET /api/tenant/payments/config", s.handleGetTenantPaymentConfig)
+	mux.HandleFunc("GET /api/v1/tenant/payments/config", s.handleGetTenantPaymentConfig)
+	mux.HandleFunc("GET /api/payments/config", s.handleGetTenantPaymentConfig)
+
+	mux.HandleFunc("POST /api/tenant/payments/webhook", s.handleTenantWebhook)
+	mux.HandleFunc("POST /api/v1/payments/webhook", s.handleTenantWebhook)
+	mux.HandleFunc("POST /api/payments/webhook", s.handleTenantWebhook)
 }
 
 // ---------------------------------------------------------------------------
@@ -892,6 +967,16 @@ func (s *AuthService) handleOTPVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Rate-limiting / brute-force protection: max 5 failed attempts per target
+	attemptKey := "otp:attempts:" + req.Target
+	if s.redisClient != nil {
+		attempts, _ := s.redisClient.Get(r.Context(), attemptKey).Int()
+		if attempts >= 5 {
+			http.Error(w, "Too many failed attempts. Please request a new OTP code.", http.StatusTooManyRequests)
+			return
+		}
+	}
+
 	var stored string
 	if s.redisClient != nil {
 		val, err := s.redisClient.Get(r.Context(), "otp:"+req.Target).Result()
@@ -906,9 +991,22 @@ func (s *AuthService) handleOTPVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if stored == "" || stored != req.Code {
+		if s.redisClient != nil {
+			s.redisClient.Incr(r.Context(), attemptKey)
+			s.redisClient.Expire(r.Context(), attemptKey, 10*time.Minute)
+		}
 		http.Error(w, "Invalid or expired OTP code", http.StatusUnauthorized)
 		return
 	}
+
+	// Successful verification: clear attempt counter and OTP
+	if s.redisClient != nil {
+		s.redisClient.Del(r.Context(), attemptKey)
+		s.redisClient.Del(r.Context(), "otp:"+req.Target)
+	}
+	s.mu.Lock()
+	delete(s.memoryOTPs, req.Target)
+	s.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"message": "OTP verified successfully"})
@@ -942,17 +1040,20 @@ func (s *AuthService) handleMagicLinkSend(w http.ResponseWriter, r *http.Request
 	}
 	magicURL := fmt.Sprintf("%s/api/auth/magic-link/verify?token=%s", gatewayHost, token)
 
-	if resendAdapter, ok := s.emailAdapter.(*ResendEmailAdapter); ok {
-		_ = resendAdapter.SendMagicLink(r.Context(), req.Email, magicURL)
+	if magicSender, ok := s.emailAdapter.(MagicLinkSender); ok {
+		_ = magicSender.SendMagicLink(r.Context(), req.Email, magicURL)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"message":   "Magic link sent successfully",
-		"email":     req.Email,
-		"magic_url": magicURL,
-		"token":     token,
-	})
+	resp := map[string]interface{}{
+		"message": "Magic link sent successfully",
+		"email":   req.Email,
+	}
+	if s.emailAdapter.ProviderName() == "mock" || os.Getenv("APP_ENV") == "test" {
+		resp["magic_url"] = magicURL
+		resp["token"] = token
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (s *AuthService) handleMagicLinkVerify(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,7 @@
+.env
+.env.*
+src/
+tsconfig.json
+tsconfig.tsbuildinfo
+*.log
+

@@ -4,16 +4,20 @@
 #
 # Runs all test stages in order. Each stage must pass before the next starts.
 #
-#   Stage 1 — Unit tests        : go test -race for every service
-#   Stage 2 — Build & boot      : docker compose builds images, spins up stack
-#   Stage 3 — E2E tests         : e2e.sh fires curl assertions against gateway
-#   Stage 4 — Load test         : k6 low-load smoke (optional, --skip-load to omit)
-#   Stage 5 — Teardown          : docker compose down, cleanup
+#   Stage 1  — Unit tests       : go test -race for every service
+#   Stage 1b — CVE scan         : govulncheck for every Go service
+#   Stage 2  — Build & boot     : docker compose builds images, spins up stack
+#   Stage 3  — E2E tests        : e2e.sh fires curl assertions against gateway
+#   Stage 4  — Load test        : k6 peak (1500 req/s across all services) or --smoke
+#   Stage 5  — Teardown         : docker compose down, cleanup
 #
 # Usage:
-#   bash test/run.sh               # full suite (unit + e2e + load)
-#   bash test/run.sh --skip-load   # unit + e2e only (faster, no k6 needed)
+#   bash test/run.sh               # full suite (unit + cve + e2e + 1500 req/s peak load)
+#   bash test/run.sh --smoke       # full suite with light 10-VU smoke load
+#   bash test/run.sh --low-ram     # GOGC=50 sequential unit tests without -race
+#   bash test/run.sh --skip-load   # unit + cve + e2e only (faster, no k6 needed)
 #   bash test/run.sh --skip-unit   # skip go test (useful if already ran them)
+#   bash test/run.sh --skip-cve    # skip govulncheck CVE scan
 #   bash test/run.sh --no-cleanup  # leave containers running for inspection
 #
 # Requirements:
@@ -22,6 +26,9 @@
 #   - k6 OR Docker (k6 runs in container by default)
 #   - bash or zsh
 # =============================================================================
+if [ -n "${ZSH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
 set -euo pipefail
 
 # ── Resolve paths ─────────────────────────────────────────────────────────────
@@ -30,17 +37,35 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.test.yml"
 REPORTS_DIR="${SCRIPT_DIR}/reports"
 
+# Keep test stack hermetic from host deploy env vars
+unset GATEWAY_URL POSTGRES_DSN POSTGRES_HOST DATABASE_URL ARCAUTH_DATABASE_URL \
+      REDIS_URL REDIS_DSN S3_COMPATIBLE_BY_TOKEN S3_COMPATIBLE_ENDPOINT \
+      S3_COMPATIBLE_REGION S3_COMPATIBLE_ACCESS_KEY S3_COMPATIBLE_ACCESS_SECRET \
+      RESEND_API_KEY
+
 # ── Parse flags ───────────────────────────────────────────────────────────────
 SKIP_UNIT=0
+SKIP_CVE=0
 SKIP_LOAD=0
 NO_CLEANUP=0
+LOW_RAM="${LOW_RAM:-0}"
+LOAD_PROFILE="${LOAD_PROFILE:-peak}"
+PEAK_RPS="${PEAK_RPS:-1500}"
+PEAK_HOLD_DURATION="${PEAK_HOLD_DURATION:-45s}"
+TEST_GATEWAY_PORT="${TEST_GATEWAY_PORT:-8000}"
+TEST_POSTGRES_PORT="${TEST_POSTGRES_PORT:-55432}"
+TEST_REDIS_PORT="${TEST_REDIS_PORT:-56379}"
 for arg in "$@"; do
   case "$arg" in
     --skip-unit)  SKIP_UNIT=1 ;;
+    --skip-cve)   SKIP_CVE=1 ;;
     --skip-load)  SKIP_LOAD=1 ;;
     --no-cleanup) NO_CLEANUP=1 ;;
+    --low-ram)    LOW_RAM=1 ;;
+    --peak)       LOAD_PROFILE="peak" ;;
+    --smoke)      LOAD_PROFILE="smoke" ;;
     --help|-h)
-      sed -n '3,20p' "${BASH_SOURCE[0]}"
+      sed -n '3,22p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -49,6 +74,7 @@ for arg in "$@"; do
       ;;
   esac
 done
+export LOAD_PROFILE PEAK_RPS PEAK_HOLD_DURATION TEST_GATEWAY_PORT TEST_POSTGRES_PORT TEST_REDIS_PORT
 
 # ── Colour helpers ────────────────────────────────────────────────────────────
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[0;33m'
@@ -118,7 +144,7 @@ echo ""
 echo -e "${BOLD}ArcOps 1.0 — Test Suite${NC}"
 echo -e "Root    : ${ROOT_DIR}"
 echo -e "Reports : ${REPORTS_DIR}"
-echo -e "Flags   : skip-unit=${SKIP_UNIT}  skip-load=${SKIP_LOAD}  no-cleanup=${NO_CLEANUP}"
+echo -e "Flags   : skip-unit=${SKIP_UNIT}  skip-cve=${SKIP_CVE}  skip-load=${SKIP_LOAD}  no-cleanup=${NO_CLEANUP}"
 _divider
 
 # =============================================================================
@@ -157,13 +183,21 @@ if [[ $SKIP_UNIT -eq 0 ]]; then
       export GITHUB_CLIENT_ID="test-github-client-id"
 
       cd "$svc_path"
-      if go test -race -count=1 -timeout 60s ./... \
+      default_flags="-p 1 -race -count=1 -timeout 60s"
+      [[ "${LOW_RAM}" == "1" ]] && default_flags="-p 1 -count=1 -timeout 60s"
+      test_flags="${GO_TEST_FLAGS:-$default_flags}"
+      set +e
+      # shellcheck disable=SC2086
+      GOGC="${GOGC:-50}" go test $test_flags ./... \
            2>&1 | tee "${REPORTS_DIR}/unit_${dir}.txt" | \
-           grep -E "^(ok|FAIL|---)" | sed 's/^/    /'; then
+           grep -E "^(ok|FAIL|---|\\?)" | sed 's/^/    /'
+      rc=${PIPESTATUS[0]}
+      set -e
+      if [[ $rc -eq 0 ]]; then
         _ok "${dir} unit tests passed"
       else
         _fail "${dir} unit tests FAILED — see ${REPORTS_DIR}/unit_${dir}.txt"
-        UNIT_FAIL=$((UNIT_FAIL+1))
+        exit 1
       fi
     ) || UNIT_FAIL=$((UNIT_FAIL+1))
   done
@@ -184,6 +218,48 @@ fi
 _divider
 
 # =============================================================================
+# STAGE 1b — Security CVE Scan (govulncheck across all Go services)
+# =============================================================================
+if [[ $SKIP_CVE -eq 0 ]]; then
+  _header "Stage 1b — Security CVE Scan (govulncheck)"
+
+  export PATH="${PATH}:$(go env GOPATH)/bin"
+  if ! command -v govulncheck &>/dev/null; then
+    _info "Installing govulncheck …"
+    go install golang.org/x/vuln/cmd/govulncheck@latest
+  fi
+
+  CVE_FAIL=0
+  for dir in arcauth dbmux buckstream gateway frontedge; do
+    svc_path="${ROOT_DIR}/${dir}"
+    if [[ ! -f "${svc_path}/go.mod" ]]; then
+      continue
+    fi
+    echo -e "\n  ${BOLD}${dir}${NC}"
+    if (cd "$svc_path" && govulncheck ./... 2>&1 | tee "${REPORTS_DIR}/cve_${dir}.txt"); then
+      _ok "${dir} CVE scan passed"
+    else
+      _fail "${dir} CVE scan FAILED — see ${REPORTS_DIR}/cve_${dir}.txt"
+      CVE_FAIL=$((CVE_FAIL+1))
+    fi
+  done
+
+  if [[ $CVE_FAIL -gt 0 ]]; then
+    STAGE_RESULTS+=("Stage 1b (CVE): FAILED")
+    _fail "CVE scan failed ($CVE_FAIL service(s)). Stopping."
+    exit 1
+  fi
+
+  STAGE_RESULTS+=("Stage 1b (CVE): PASSED")
+  _ok "All CVE scans passed."
+else
+  _info "Stage 1b (CVE): SKIPPED (--skip-cve)"
+  STAGE_RESULTS+=("Stage 1b (CVE): SKIPPED")
+fi
+
+_divider
+
+# =============================================================================
 # STAGE 2 — Build & Boot (docker compose builds images from source)
 # =============================================================================
 _header "Stage 2 — Build & Boot"
@@ -193,24 +269,40 @@ _info "This takes ~2–5 min on first run (Go compilation + Docker layers)."
 echo ""
 
 # Build all images (parallel where possible)
+set +e
 docker compose -f "$COMPOSE_FILE" build \
   2>&1 | tee "${REPORTS_DIR}/build.txt" | \
   grep -E "^(#[0-9]|\[|=>|ERROR|WARN)" | tail -40 | sed 's/^/  /'
+rc=${PIPESTATUS[0]}
+set -e
+if [[ $rc -ne 0 ]]; then
+  _fail "Docker image build FAILED — see ${REPORTS_DIR}/build.txt"
+  tail -30 "${REPORTS_DIR}/build.txt"
+  exit 1
+fi
 
 _ok "Images built."
 echo ""
 
 # Start all services (excluding load profile) and wait for all healthchecks
 _info "Starting containers (waiting for all healthchecks) …"
+set +e
 docker compose -f "$COMPOSE_FILE" up -d --wait \
   2>&1 | tee -a "${REPORTS_DIR}/build.txt" | \
-  grep -E "healthy|started|Error" | sed 's/^/  /' || true
+  grep -E "healthy|started|Error|failed" | sed 's/^/  /'
+rc=${PIPESTATUS[0]}
+set -e
+if [[ $rc -ne 0 ]]; then
+  _fail "Test stack failed to boot cleanly (check port conflicts / logs) — see ${REPORTS_DIR}/build.txt"
+  tail -30 "${REPORTS_DIR}/build.txt"
+  exit 1
+fi
 
 # Verify gateway is reachable from host
 echo ""
-_info "Verifying gateway reachability on localhost:8000 …"
+_info "Verifying gateway reachability on localhost:${TEST_GATEWAY_PORT} …"
 WAIT=0
-until curl -sf http://localhost:8000/health -o /dev/null 2>/dev/null; do
+until curl -sf "http://localhost:${TEST_GATEWAY_PORT}/health" -o /dev/null 2>/dev/null; do
   WAIT=$((WAIT+2))
   if [[ $WAIT -gt 120 ]]; then
     _fail "Gateway did not become reachable after 120s"
@@ -219,7 +311,7 @@ until curl -sf http://localhost:8000/health -o /dev/null 2>/dev/null; do
   fi
   sleep 2
 done
-_ok "Gateway is reachable at http://localhost:8000"
+_ok "Gateway is reachable at http://localhost:${TEST_GATEWAY_PORT}"
 
 # Print container resource usage for reference
 echo ""
@@ -238,7 +330,7 @@ _header "Stage 3 — End-to-End Tests"
 
 chmod +x "${SCRIPT_DIR}/e2e.sh"
 
-if GATEWAY_URL=http://localhost:8000 bash "${SCRIPT_DIR}/e2e.sh" \
+if LOCAL_S3=true GATEWAY_URL="http://localhost:${TEST_GATEWAY_PORT}" bash "${SCRIPT_DIR}/e2e.sh" \
      2>&1 | tee "${REPORTS_DIR}/e2e.txt"; then
   STAGE_RESULTS+=("Stage 3 (E2E): PASSED")
   _ok "E2E tests passed."
@@ -258,14 +350,18 @@ _divider
 if [[ $SKIP_LOAD -eq 0 ]]; then
   _header "Stage 4 — Load Test (k6)"
 
-  _info "VU ramp: 0 → 10 → 10 → 0  |  Duration: ~3 min  |  Target: gateway:8000"
-  _info "Thresholds: error rate < 1%,  p95 < 800 ms"
+  if [[ "$LOAD_PROFILE" == "smoke" ]]; then
+    _info "Profile: smoke (10 VUs)  |  Duration: ~3 min  |  Target: gateway:8000"
+  else
+    _info "Profile: ${LOAD_PROFILE} (peak=${PEAK_RPS} req/s across all services, hold=${PEAK_HOLD_DURATION})  |  Target: gateway:8000"
+  fi
+  _info "Thresholds: error rate < 2%,  p95 < 500 ms (peak) / 800 ms (smoke)"
   echo ""
 
   chmod +x "${SCRIPT_DIR}/load.sh"
 
   # Run k6 inside the compose network so it can reach 'gateway' hostname
-  if bash "${SCRIPT_DIR}/load.sh" \
+  if LOAD_PROFILE="${LOAD_PROFILE}" PEAK_RPS="${PEAK_RPS}" PEAK_HOLD_DURATION="${PEAK_HOLD_DURATION}" GATEWAY_URL="http://gateway:8000" bash "${SCRIPT_DIR}/load.sh" \
        2>&1 | tee "${REPORTS_DIR}/load_runner.txt"; then
     STAGE_RESULTS+=("Stage 4 (Load): PASSED")
     _ok "Load test passed — all thresholds met."
@@ -278,6 +374,14 @@ if [[ $SKIP_LOAD -eq 0 ]]; then
     # exit 1
     echo -e "  ${YELLOW}(load test failure is non-blocking — fix before production)${NC}"
   fi
+
+  echo ""
+  _info "Container memory usage (post-load, 5 ArcOps services):"
+  docker stats --no-stream --format \
+    "  {{printf \"%-30s\" .Name}}  mem: {{.MemUsage}}  cpu: {{.CPUPerc}}" \
+    arcops-test-arcauth arcops-test-dbmux arcops-test-buckstream arcops-test-frontedge arcops-test-gateway \
+    2>/dev/null || docker stats --no-stream --format \
+    "  {{printf \"%-30s\" .Name}}  mem: {{.MemUsage}}  cpu: {{.CPUPerc}}" 2>/dev/null || true
 else
   _info "Stage 4 (Load): SKIPPED (--skip-load)"
   STAGE_RESULTS+=("Stage 4 (Load): SKIPPED")

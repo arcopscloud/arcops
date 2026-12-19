@@ -5,9 +5,12 @@
 *.db
 *.key
 *.pem
+*.bak
+*_backup.sql
 
-# Go & C/C++ compiled binaries (match exact names, not source files)
+# Go & C/C++ compiled binaries (match exact names, not cmd/server/ source dirs)
 /server
+/*/server
 /main
 *-server
 *-binary
@@ -15,6 +18,8 @@
 *.dll
 *.so
 *.dylib
+*.test
+coverage.out
 bin/
 tmp/
 
@@ -22,8 +27,17 @@ tmp/
 dist/
 !**/sdk/ts/dist/
 node_modules/
+.next/
+out/
+*.tsbuildinfo
 .dev.pids
 logs_*.log
+test/reports/*.txt
+test/reports/*.json
+test/reports/*.log
+test/reports/*.csv
+!test/reports/.gitkeep
+reports/
 .DS_Store
 
 # Python & Build artifacts

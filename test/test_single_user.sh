@@ -24,14 +24,14 @@ fi
 echo "  ✅ Obtained User Token!"
 
 echo "🧪 [3/4] Testing DBMux Database Access via Gateway..."
-curl -s -f -X POST "$GATEWAY_URL/rpc/dbmux.v1.DBMuxService/Query" \
+curl -s -f -X POST "$GATEWAY_URL/rpc/dbmux.v1.Postgres/Query" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"provider_id":"","query":"SELECT 1"}' > /dev/null
+  -d '{"provider_id":"postgres","query":"SELECT 1"}' > /dev/null
 echo "  ✅ DBMux SQL Query succeeded!"
 
 echo "🧪 [4/4] Testing BuckStream Storage Access via Gateway..."
-curl -s -f "$GATEWAY_URL/api/storage/health" > /dev/null || true
+curl -s -f -H "Authorization: Bearer $TOKEN" "$GATEWAY_URL/api/storage/api/health" > /dev/null
 echo "  ✅ Storage endpoint verified!"
 
 echo ""

@@ -1,0 +1,182 @@
+# ArcOps Gateway Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: {{ .Values.global.namespace | default "default" }}
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+    spec:
+      containers:
+        - name: gateway
+          image: {{ .Values.gateway.image }}
+          ports:
+            - containerPort: 8000
+          env:
+            - name: GATEWAY_PORT
+              value: "8000"
+            - name: ARCAUTH_URL
+              value: "http://arcauth:8081"
+            - name: DBMUX_URL
+              value: "http://dbmux:8082"
+            - name: BUCKSTREAM_URL
+              value: "http://buckstream:8083"
+            - name: FRONTEDGE_URL
+              value: "http://frontedge:8084"
+            - name: RATE_LIMIT_PER_SEC
+              value: {{ .Values.gateway.rateLimitPerSec | quote }}
+            - name: RATE_BURST
+              value: {{ .Values.gateway.rateBurst | quote }}
+---
+# DBMux Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dbmux
+  namespace: {{ .Values.global.namespace | default "default" }}
+spec:
+  replicas: {{ .Values.dbmux.replicas }}
+  selector:
+    matchLabels:
+      app: dbmux
+  template:
+    metadata:
+      labels:
+        app: dbmux
+    spec:
+      containers:
+        - name: dbmux
+          image: {{ .Values.dbmux.image }}
+          ports:
+            - containerPort: 8082
+          env:
+            - name: PORT
+              value: "8082"
+            - name: DBMUX_POSTGRES_DSN
+              value: "postgres://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@postgres:5432/{{ .Values.postgres.db }}?sslmode=disable"
+            - name: REDIS_DSN
+              value: "redis://redis:6379/0"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: arcops-secrets
+                  key: POSTGRES_PASSWORD
+---
+# ArcAuth Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: arcauth
+  namespace: {{ .Values.global.namespace | default "default" }}
+spec:
+  replicas: {{ .Values.arcauth.replicas }}
+  selector:
+    matchLabels:
+      app: arcauth
+  template:
+    metadata:
+      labels:
+        app: arcauth
+    spec:
+      containers:
+        - name: arcauth
+          image: {{ .Values.arcauth.image }}
+          ports:
+            - containerPort: 8081
+          env:
+            - name: PORT
+              value: "8081"
+            - name: DBMUX_URL
+              value: "http://dbmux:8082"
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: arcops-secrets
+                  key: JWT_SECRET
+---
+# BuckStream Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buckstream
+  namespace: {{ .Values.global.namespace | default "default" }}
+spec:
+  replicas: {{ .Values.buckstream.replicas }}
+  selector:
+    matchLabels:
+      app: buckstream
+  template:
+    metadata:
+      labels:
+        app: buckstream
+    spec:
+      containers:
+        - name: buckstream
+          image: {{ .Values.buckstream.image }}
+          ports:
+            - containerPort: 8083
+          env:
+            - name: PORT
+              value: "8083"
+            - name: LOCAL_S3
+              value: "true"
+            - name: LOCAL_S3_DIR
+              value: "/data/storage"
+          volumeMounts:
+            - name: storage-data
+              mountPath: /data/storage
+      volumes:
+        - name: storage-data
+          persistentVolumeClaim:
+            claimName: storage-pvc
+---
+# Frontedge Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontedge
+  namespace: {{ .Values.global.namespace | default "default" }}
+spec:
+  replicas: {{ .Values.frontedge.replicas }}
+  selector:
+    matchLabels:
+      app: frontedge
+  template:
+    metadata:
+      labels:
+        app: frontedge
+    spec:
+      containers:
+        - name: frontedge
+          image: {{ .Values.frontedge.image }}
+          ports:
+            - containerPort: 8084
+---
+# Web Dashboard Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: {{ .Values.global.namespace | default "default" }}
+spec:
+  replicas: {{ .Values.web.replicas }}
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: {{ .Values.web.image }}
+          ports:
+            - containerPort: 80

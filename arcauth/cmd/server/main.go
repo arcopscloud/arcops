@@ -47,6 +47,9 @@ func main() {
 		port = os.Getenv("AUTHX_PORT")
 	}
 	if port == "" {
+		port = os.Getenv("PORT")
+	}
+	if port == "" {
 		port = "8081"
 	}
 

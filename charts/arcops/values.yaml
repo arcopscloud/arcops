@@ -1,0 +1,79 @@
+# Global Configuration & Image Credentials
+global:
+  namespace: arcops
+  registry: ghcr.io/parthtiw710
+
+# Environment & Secrets Configuration
+config:
+  jwtSecret: "super_secret_jwt_key_change_me_in_production"
+  arcopsAdminKey: "admin_secret_token_123"
+  arcopsAnonKey: "anon_secret_token_123"
+  adminEmails: "yourname@example.com"
+  
+  # OAuth & Provider Credentials
+  emailProvider: "resend"
+  resendApiKey: ""
+  githubClientId: ""
+  githubClientSecret: ""
+  googleClientId: ""
+  googleClientSecret: ""
+  
+  # Cloudflare Integration
+  cloudflareAccountId: ""
+  cloudflareApiToken: ""
+
+# Databases Configuration
+postgres:
+  enabled: true
+  image: pgvector/pgvector:pg17
+  user: postgres
+  password: postgrespassword
+  db: arcops
+  storageSize: 10Gi
+
+redis:
+  enabled: true
+  image: valkey/valkey:latest
+  storageSize: 5Gi
+
+mongo:
+  enabled: true
+  image: mongo:latest
+  user: admin
+  password: mongopassword
+  storageSize: 10Gi
+
+# ArcOps Microservices Configuration
+arcauth:
+  image: ghcr.io/parthtiw710/arcops-arcauth:latest
+  port: 8081
+  replicas: 1
+
+dbmux:
+  image: ghcr.io/parthtiw710/arcops-dbmux:latest
+  port: 8082
+  replicas: 1
+
+buckstream:
+  image: ghcr.io/parthtiw710/arcops-buckstream:latest
+  port: 8083
+  storageSize: 20Gi
+  replicas: 1
+
+frontedge:
+  image: ghcr.io/parthtiw710/arcops-frontedge:latest
+  port: 8084
+  replicas: 1
+
+gateway:
+  image: ghcr.io/parthtiw710/arcops-gateway:latest
+  port: 8000
+  rateLimitPerSec: 30
+  rateBurst: 60
+  replicas: 2
+
+web:
+  image: ghcr.io/parthtiw710/arcops-web:latest
+  containerPort: 80
+  servicePort: 3000
+  replicas: 1

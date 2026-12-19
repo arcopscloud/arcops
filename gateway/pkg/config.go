@@ -7,7 +7,8 @@ type GatewayConfig struct {
 	ArcAuthURL    string
 	DBMuxURL      string
 	BuckStreamURL string
-	FrontedgeURL  string
+	FrontedgeURL   string
+	FrontedgeToken string
 	WebURL        string
 	AdminEmails   string
 	AdminKey      string
@@ -29,7 +30,8 @@ func LoadConfig() GatewayConfig {
 		ArcAuthURL:    getEnv("ARCAUTH_URL", "http://localhost:8081"),
 		DBMuxURL:      getEnv("DBMUX_URL", "http://localhost:8080"),
 		BuckStreamURL: getEnv("BUCKSTREAM_URL", "http://localhost:8082"),
-		FrontedgeURL:  getEnv("FRONTEDGE_URL", "http://localhost:8083"),
+		FrontedgeURL:   getEnv("FRONTEDGE_URL", "http://localhost:8083"),
+		FrontedgeToken: getEnv("FRONTEDGE_TOKEN", getEnv("ARCOPS_API_KEY", "")),
 		WebURL:        getEnv("WEB_URL", "http://localhost:3000"),
 		AdminEmails:   getEnv("ADMIN_EMAILS", "admin@arcops.local"),
 		AdminKey:      getEnv("ARCOPS_ADMIN_KEY", getEnv("ADMIN_TOKEN", "")),

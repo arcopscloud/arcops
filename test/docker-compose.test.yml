@@ -10,11 +10,27 @@
 services:
 
   # ---------------------------------------------------------------------------
-  # INFRA: PostgreSQL 17 + pgvector
+  # INFRA: PostgreSQL 18 + pgvector
   # ---------------------------------------------------------------------------
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:pg18
     container_name: arcops-test-postgres
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_buffers=240MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+    ports:
+      - "127.0.0.1:${TEST_POSTGRES_PORT:-55432}:5432"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -25,14 +41,14 @@ services:
       timeout: 3s
       retries: 15
       start_period: 5s
-    mem_limit: 256m
-    cpus: "0.60"
+    mem_limit: 384m
+    cpus: "${POSTGRES_CPUS:-1.50}"
 
   # ---------------------------------------------------------------------------
   # INFRA: Redis 7
   # ---------------------------------------------------------------------------
   redis:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:9.1-alpine
     container_name: arcops-test-redis
     networks:
       default:
@@ -40,14 +56,14 @@ services:
           - redis
           - valkey
     ports:
-      - "6380:6379"
+      - "127.0.0.1:${TEST_REDIS_PORT:-56379}:6379"
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      test: ["CMD-SHELL", "valkey-cli ping | grep PONG || redis-cli ping | grep PONG"]
       interval: 2s
       timeout: 2s
       retries: 10
-    mem_limit: 48m
-    cpus: "0.20"
+    mem_limit: 96m
+    cpus: "${REDIS_CPUS:-0.75}"
 
   # ---------------------------------------------------------------------------
   # INFRA: MongoDB (for DBMux NoSQL provider)
@@ -55,16 +71,15 @@ services:
   mongo:
     image: mongo:8
     container_name: arcops-test-mongo
-    ports:
-      - "27018:27017"
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--quiet"]
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping:1}).ok"]
-      interval: 5s
-      timeout: 10s
-      retries: 25
-      start_period: 15s
-    mem_limit: 512m
-    cpus: "0.40"
+      test: ["CMD-SHELL", "bash -c '(echo > /dev/tcp/127.0.0.1/27017)'"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+      start_period: 5s
+    mem_limit: 384m
+    cpus: "0.50"
 
   # ---------------------------------------------------------------------------
   # SERVICE: ArcAuth — Identity & Auth (builds from source)
@@ -74,10 +89,10 @@ services:
       context: ../arcauth
       dockerfile: Dockerfile
     container_name: arcops-test-arcauth
-    ports:
-      - "8081:8081"
     environment:
       ARCAUTH_PORT: "8081"
+      GOGC: "${GOGC:-75}"
+      GOMEMLIMIT: "28MiB"
       ARCAUTH_DATABASE_URL: "postgres://postgres:postgres@postgres:5432/arcops_db?sslmode=disable"
       REDIS_URL: "redis://redis:6379"
       JWT_SECRET: "${JWT_SECRET:-arcops-test-jwt-secret-do-not-use-in-prod}"
@@ -93,8 +108,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    mem_limit: 64m
-    cpus: "0.20"
+    mem_limit: 40m
+    cpus: "${ARCAUTH_CPUS:-1.00}"
 
   # ---------------------------------------------------------------------------
   # SERVICE: DBMux — Multi-Tenant Database Multiplexer (builds from source)
@@ -104,10 +119,10 @@ services:
       context: ../dbmux
       dockerfile: Dockerfile
     container_name: arcops-test-dbmux
-    ports:
-      - "8080:8080"
     environment:
       PORT: "8080"
+      GOGC: "${GOGC:-75}"
+      GOMEMLIMIT: "90MiB"
       DBMUX_JWT_SECRET: "${JWT_SECRET:-arcops-test-jwt-secret-do-not-use-in-prod}"
       DBMUX_SERVICE_ROLE_KEY: "${DBMUX_SERVICE_ROLE_KEY:-arcops-test-service-role-key}"
       DBMUX_ANON_KEY: "${DBMUX_ANON_KEY:-arcops-test-anon-key}"
@@ -123,33 +138,35 @@ services:
       mongo:
         condition: service_healthy
     mem_limit: 128m
-    cpus: "0.30"
+    cpus: "${DBMUX_CPUS:-1.50}"
 
   # ---------------------------------------------------------------------------
   # SERVICE: BuckStream — S3 Storage Broker (builds from source)
-  # Uses Local S3 storage fallback when cloud credentials are not present.
+  # Uses Local S3 storage fallback so tests never depend on external S3 buckets.
   # ---------------------------------------------------------------------------
   buckstream:
     build:
       context: ../buckstream
       dockerfile: Dockerfile
     container_name: arcops-test-buckstream
-    ports:
-      - "8082:8080"
     environment:
       PORT: "8080"
-      LOCAL_S3: "${LOCAL_S3:-true}"
+      GOGC: "${GOGC:-75}"
+      GOMEMLIMIT: "24MiB"
+      LOCAL_S3: "true"
       LOCAL_S3_DIR: "${LOCAL_S3_DIR:-/var/lib/buckstream}"
-      S3_COMPATIBLE_BY_TOKEN: "${S3_COMPATIBLE_BY_TOKEN:-}"
-      S3_COMPATIBLE_ENDPOINT: "${S3_COMPATIBLE_ENDPOINT:-}"
-      S3_COMPATIBLE_REGION: "${S3_COMPATIBLE_REGION:-}"
-      S3_COMPATIBLE_ACCESS_KEY: "${S3_COMPATIBLE_ACCESS_KEY:-}"
-      S3_COMPATIBLE_ACCESS_SECRET: "${S3_COMPATIBLE_ACCESS_SECRET:-}"
-      BUCKET_NAME: "${BUCKET_NAME:-BuckStream}"
+      S3_COMPATIBLE_BY_TOKEN: ""
+      S3_COMPATIBLE_ENDPOINT: ""
+      S3_COMPATIBLE_REGION: ""
+      S3_COMPATIBLE_ACCESS_KEY: ""
+      S3_COMPATIBLE_ACCESS_SECRET: ""
+      BUCKET_NAME: "BuckStream"
       TEST_ROOT_DIR: "/buckstream_test"
+      ARCOPS_ADMIN_KEY: "${ARCOPS_ADMIN_KEY:-arcops-test-admin-key}"
+      ARCOPS_ANON_KEY: "${ARCOPS_ANON_KEY:-arcops-test-anon-key}"
       UPLOAD_TOKEN: "${UPLOAD_TOKEN:-arcops-test-upload-token}"
-    mem_limit: 64m
-    cpus: "0.20"
+    mem_limit: 36m
+    cpus: "${BUCKSTREAM_CPUS:-1.00}"
 
   # ---------------------------------------------------------------------------
   # SERVICE: Frontedge — Build Pipeline (builds from source)
@@ -159,10 +176,10 @@ services:
       context: ../frontedge
       dockerfile: Dockerfile
     container_name: arcops-test-frontedge
-    ports:
-      - "8083:8083"
     environment:
       PORT: "8083"
+      GOGC: "${GOGC:-75}"
+      GOMEMLIMIT: "26MiB"
       DATABASE_URL: "postgres://postgres:postgres@postgres:5432/arcops_db?sslmode=disable"
       CALLBACK_SECRET: "${CALLBACK_SECRET:-arcops-test-callback-secret}"
       GITHUB_APP_ID: "${GITHUB_APP_ID:-}"
@@ -171,8 +188,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    mem_limit: 80m
-    cpus: "0.25"
+    mem_limit: 38m
+    cpus: "${FRONTEDGE_CPUS:-1.00}"
 
   # ---------------------------------------------------------------------------
   # SERVICE: Gateway — Central API Gateway (builds from source)
@@ -183,20 +200,22 @@ services:
       dockerfile: Dockerfile
     container_name: arcops-test-gateway
     ports:
-      - "8000:8000"
+      - "${TEST_GATEWAY_PORT:-8000}:8000"
     environment:
       GATEWAY_PORT: "8000"
+      GOGC: "${GOGC:-75}"
+      GOMEMLIMIT: "60MiB"
       ARCAUTH_URL: "http://arcauth:8081"
       DBMUX_URL: "http://dbmux:8080"
       BUCKSTREAM_URL: "http://buckstream:8080"
       FRONTEDGE_URL: "http://frontedge:8083"
-      ARCOPS_ADMIN_KEY: "${ARCOPS_ADMIN_KEY:-}"
-      ARCOPS_ANON_KEY: "${ARCOPS_ANON_KEY:-}"
+      ARCOPS_ADMIN_KEY: "${ARCOPS_ADMIN_KEY:-arcops-test-admin-key}"
+      ARCOPS_ANON_KEY: "${ARCOPS_ANON_KEY:-arcops-test-anon-key}"
       ARCOPS_SANDBOX_KEY: "arcops-test-sandbox-signing-secret"
       JWT_SECRET: "${JWT_SECRET:-arcops-test-jwt-secret-do-not-use-in-prod}"
       BYODB_ENCRYPTION_KEY: "12345678901234567890123456789012"
-      RATE_LIMIT_PER_SEC: "1000"
-      RATE_BURST: "2000"
+      RATE_LIMIT_PER_SEC: "${RATE_LIMIT_PER_SEC:-2500}"
+      RATE_BURST: "${RATE_BURST:-5000}"
     depends_on:
       arcauth:
         condition: service_started
@@ -206,8 +225,8 @@ services:
         condition: service_started
       frontedge:
         condition: service_started
-    mem_limit: 80m
-    cpus: "0.30"
+    mem_limit: 96m
+    cpus: "${GATEWAY_CPUS:-2.00}"
 
   # ---------------------------------------------------------------------------
   # TEST RUNNER: k6 — Load test (profile=load, started explicitly by run.sh)
@@ -219,11 +238,15 @@ services:
     volumes:
       - ./load_scenarios.js:/scripts/load_scenarios.js
       - ./reports:/reports
-    command: run /scripts/load_scenarios.js
+    command: run --no-usage-report /scripts/load_scenarios.js
     environment:
-      GATEWAY_URL: "http://gateway:8000"
+      GOGC: "${GOGC:-75}"
+      GATEWAY_URL: "${K6_GATEWAY_URL:-http://gateway:8000}"
+      LOAD_PROFILE: "${LOAD_PROFILE:-peak}"
+      PEAK_RPS: "${PEAK_RPS:-1500}"
+      PEAK_HOLD_DURATION: "${PEAK_HOLD_DURATION:-45s}"
     depends_on:
       gateway:
         condition: service_started
-    mem_limit: 256m
-    cpus: "0.50"
+    mem_limit: 224m
+    cpus: "${K6_CPUS:-2.00}"

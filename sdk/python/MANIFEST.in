@@ -1,0 +1,4 @@
+prune tests
+exclude .env
+global-exclude *.pyc __pycache__ .env .env.*
+

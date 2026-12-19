@@ -26,7 +26,8 @@ func NewKVProvider(id, dsn string) (*KVProviderImpl, error) {
 		return nil, fmt.Errorf("failed to parse redis/valkey dsn: %w", err)
 	}
 
-	opts.PoolSize = 20
+	opts.PoolSize = 100
+	opts.MinIdleConns = 25
 	client := redis.NewClient(opts)
 
 	return &KVProviderImpl{

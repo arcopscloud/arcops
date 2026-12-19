@@ -43,8 +43,8 @@ func main() {
 	h := handler.NewHandler(cfg, provider, cfg.BucketName)
 
 	// 4. Register HTTP routes
-	deployAuth := middleware.AuthRequired(cfg.DeployToken)
-	uploadAuth := middleware.AuthRequired(cfg.UploadToken)
+	deployAuth := middleware.DeployAuth(cfg.AdminKey)
+	uploadAuth := middleware.UploadAuth(cfg.AdminKey, cfg.AnonKey)
 	corsMiddleware := middleware.CORSMiddleware(cfg.AllowedDomains)
 
 	// Deploy: Token Auth only (CORS excluded)
@@ -93,13 +93,17 @@ func main() {
 	})
 
 	// 5. Start HTTP Server with Graceful Shutdown
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
 	srv := &http.Server{
-		Addr:    ":8080",
+		Addr:    ":" + port,
 		Handler: nil, // Uses http.DefaultServeMux
 	}
 
 	go func() {
-		log.Println("🚀 BuckStream storage broker listening on :8080...")
+		log.Printf("🚀 BuckStream storage broker listening on :%s...", port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Failed to start server: %v", err)
 		}

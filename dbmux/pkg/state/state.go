@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	dbmuxv1 "dbmux/gen/dbmux/v1"
@@ -22,7 +23,8 @@ const (
 
 // StateEngine coordinates L1 Redis compulsory caching and L2 Priority DB persistence.
 type StateEngine struct {
-	reg *registry.Registry
+	reg        *registry.Registry
+	tableOnces sync.Map // L2Priority -> *sync.Once
 }
 
 func NewStateEngine(reg *registry.Registry) *StateEngine {
@@ -31,13 +33,9 @@ func NewStateEngine(reg *registry.Registry) *StateEngine {
 
 // FindL1KVProvider retrieves the compulsory L1 Redis/Valkey provider if registered.
 func (se *StateEngine) FindL1KVProvider() (providers.KVProvider, bool) {
-	for _, p := range se.reg.List() {
-		if p.Category == dbmuxv1.DBCategory_DB_CATEGORY_REDIS {
-			if prov, ok := se.reg.Get(p.ProviderId); ok {
-				if kvProv, ok := prov.(providers.KVProvider); ok {
-					return kvProv, true
-				}
-			}
+	if p, ok := se.reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_REDIS); ok {
+		if kvProv, ok := p.(providers.KVProvider); ok {
+			return kvProv, true
 		}
 	}
 	return nil, false
@@ -46,48 +44,58 @@ func (se *StateEngine) FindL1KVProvider() (providers.KVProvider, bool) {
 // FindL2PersistentProvider resolves the highest priority database registered:
 // Priority: PostgreSQL > MySQL > MongoDB > SQLite
 func (se *StateEngine) FindL2PersistentProvider() (providers.Provider, L2Priority, bool) {
-	var postgresProv, mysqlProv, sqliteProv providers.Provider
-	var mongoProv providers.Provider
-
-	for _, p := range se.reg.List() {
-		prov, ok := se.reg.Get(p.ProviderId)
-		if !ok {
-			continue
-		}
-		switch p.Category {
-		case dbmuxv1.DBCategory_DB_CATEGORY_POSTGRES:
-			if postgresProv == nil {
-				postgresProv = prov
-			}
-		case dbmuxv1.DBCategory_DB_CATEGORY_MYSQL:
-			if mysqlProv == nil {
-				mysqlProv = prov
-			}
-		case dbmuxv1.DBCategory_DB_CATEGORY_MONGO:
-			if mongoProv == nil {
-				mongoProv = prov
-			}
-		case dbmuxv1.DBCategory_DB_CATEGORY_SQLITE:
-			if sqliteProv == nil {
-				sqliteProv = prov
-			}
-		}
+	if p, ok := se.reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_POSTGRES); ok {
+		return p, PriorityPostgres, true
 	}
-
-	if postgresProv != nil {
-		return postgresProv, PriorityPostgres, true
+	if p, ok := se.reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_MYSQL); ok {
+		return p, PriorityMySQL, true
 	}
-	if mysqlProv != nil {
-		return mysqlProv, PriorityMySQL, true
+	if p, ok := se.reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_MONGO); ok {
+		return p, PriorityMongo, true
 	}
-	if mongoProv != nil {
-		return mongoProv, PriorityMongo, true
+	if p, ok := se.reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_SQLITE); ok {
+		return p, PrioritySQLite, true
 	}
-	if sqliteProv != nil {
-		return sqliteProv, PrioritySQLite, true
-	}
-
 	return nil, "", false
+}
+
+func (se *StateEngine) ensureTable(ctx context.Context, sqlProv providers.SQLProvider, prio L2Priority) {
+	val, _ := se.tableOnces.LoadOrStore(prio, &sync.Once{})
+	once := val.(*sync.Once)
+	once.Do(func() {
+		switch prio {
+		case PriorityPostgres:
+			query := `
+				CREATE TABLE IF NOT EXISTS dbmux_state (
+					key TEXT PRIMARY KEY,
+					value JSONB NOT NULL,
+					updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+					expire_at TIMESTAMP WITH TIME ZONE NULL
+				);
+			`
+			_, _ = sqlProv.Exec(ctx, query, nil)
+		case PriorityMySQL:
+			query := `
+				CREATE TABLE IF NOT EXISTS dbmux_state (
+					` + "`key`" + ` VARCHAR(255) PRIMARY KEY,
+					` + "`value`" + ` JSON NOT NULL,
+					` + "`updated_at`" + ` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+					` + "`expire_at`" + ` DATETIME NULL
+				);
+			`
+			_, _ = sqlProv.Exec(ctx, query, nil)
+		case PrioritySQLite:
+			query := `
+				CREATE TABLE IF NOT EXISTS dbmux_state (
+					key TEXT PRIMARY KEY,
+					value TEXT NOT NULL,
+					updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+					expire_at DATETIME NULL
+				);
+			`
+			_, _ = sqlProv.Exec(ctx, query, nil)
+		}
+	})
 }
 
 // SaveState writes state key-value data to L1 Redis cache (if present) and L2 Persistent DB (Priority: PG > MySQL > Mongo > SQLite).
@@ -107,15 +115,7 @@ func (se *StateEngine) SaveState(ctx context.Context, key string, valJSON string
 	switch prio {
 	case PriorityPostgres:
 		sqlProv, _ := l2Prov.(providers.SQLProvider)
-		query := `
-			CREATE TABLE IF NOT EXISTS dbmux_state (
-				key TEXT PRIMARY KEY,
-				value JSONB NOT NULL,
-				updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-				expire_at TIMESTAMP WITH TIME ZONE NULL
-			);
-		`
-		_, _ = sqlProv.Exec(ctx, query, nil)
+		se.ensureTable(ctx, sqlProv, prio)
 
 		var expireAt *string
 		if ttlSeconds > 0 {
@@ -125,7 +125,7 @@ func (se *StateEngine) SaveState(ctx context.Context, key string, valJSON string
 
 		upsertQuery := `
 			INSERT INTO dbmux_state (key, value, expire_at)
-			VALUES ($1, $2::jsonb, $3)
+			VALUES ($1, $2::jsonb, NULLIF($3, '')::timestamptz)
 			ON CONFLICT (key) DO UPDATE
 			SET value = EXCLUDED.value, expire_at = EXCLUDED.expire_at, updated_at = CURRENT_TIMESTAMP;
 		`
@@ -138,15 +138,7 @@ func (se *StateEngine) SaveState(ctx context.Context, key string, valJSON string
 
 	case PriorityMySQL:
 		sqlProv, _ := l2Prov.(providers.SQLProvider)
-		query := `
-			CREATE TABLE IF NOT EXISTS dbmux_state (
-				` + "`key`" + ` VARCHAR(255) PRIMARY KEY,
-				` + "`value`" + ` JSON NOT NULL,
-				` + "`updated_at`" + ` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-				` + "`expire_at`" + ` DATETIME NULL
-			);
-		`
-		_, _ = sqlProv.Exec(ctx, query, nil)
+		se.ensureTable(ctx, sqlProv, prio)
 
 		upsertQuery := `
 			INSERT INTO dbmux_state (` + "`key`" + `, ` + "`value`" + `, ` + "`expire_at`" + `)
@@ -168,15 +160,7 @@ func (se *StateEngine) SaveState(ctx context.Context, key string, valJSON string
 
 	case PrioritySQLite:
 		sqlProv, _ := l2Prov.(providers.SQLProvider)
-		query := `
-			CREATE TABLE IF NOT EXISTS dbmux_state (
-				key TEXT PRIMARY KEY,
-				value TEXT NOT NULL,
-				updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-				expire_at DATETIME NULL
-			);
-		`
-		_, _ = sqlProv.Exec(ctx, query, nil)
+		se.ensureTable(ctx, sqlProv, prio)
 
 		upsertQuery := `
 			INSERT INTO dbmux_state (key, value, expire_at)
@@ -281,16 +265,19 @@ func (se *StateEngine) DeleteState(ctx context.Context, key string) error {
 	switch prio {
 	case PriorityPostgres:
 		sqlProv, _ := l2Prov.(providers.SQLProvider)
+		se.ensureTable(ctx, sqlProv, prio)
 		_, err := sqlProv.Exec(ctx, "DELETE FROM dbmux_state WHERE key = $1;", []string{key})
 		return err
 
 	case PriorityMySQL:
 		sqlProv, _ := l2Prov.(providers.SQLProvider)
+		se.ensureTable(ctx, sqlProv, prio)
 		_, err := sqlProv.Exec(ctx, "DELETE FROM dbmux_state WHERE `key` = ?;", []string{key})
 		return err
 
 	case PrioritySQLite:
 		sqlProv, _ := l2Prov.(providers.SQLProvider)
+		se.ensureTable(ctx, sqlProv, prio)
 		_, err := sqlProv.Exec(ctx, "DELETE FROM dbmux_state WHERE key = ?;", []string{key})
 		return err
 	}

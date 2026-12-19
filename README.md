@@ -14,7 +14,7 @@ Official Single-Tenant Core Platform for ArcOps.
 
 ## 🚀 Package Registries
 
-- **TypeScript / JS**: `npm install @arcops/sdk`
+- **TypeScript / JS**: `npm install arcops`
 - **Python**: `pip install arcops`
 - **Go**: `go get github.com/arcops/sdk-go`
 - **Java**: `io.arcops:arcops-sdk`

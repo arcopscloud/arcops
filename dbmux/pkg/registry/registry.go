@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"strconv"
 	"sync"
 
 	dbmuxv1 "dbmux/gen/dbmux/v1"
@@ -10,14 +11,19 @@ import (
 
 // Registry maintains a thread-safe registry of registered database provider instances.
 type Registry struct {
-	mu        sync.RWMutex
-	providers map[string]providers.Provider
+	mu         sync.RWMutex
+	providers  map[string]providers.Provider
+	byCategory map[dbmuxv1.DBCategory]providers.Provider
+	capMask    uint32
+	capHeader  string
 }
 
 // NewRegistry creates a new initialized Provider Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		providers: make(map[string]providers.Provider),
+		providers:  make(map[string]providers.Provider),
+		byCategory: make(map[dbmuxv1.DBCategory]providers.Provider),
+		capHeader:  "0",
 	}
 }
 
@@ -36,6 +42,8 @@ func (r *Registry) Register(p providers.Provider) error {
 	}
 
 	r.providers[p.ID()] = p
+	r.byCategory[p.Category()] = p
+	r.recomputeCapabilityMaskLocked()
 	return nil
 }
 
@@ -48,6 +56,15 @@ func (r *Registry) Get(id string) (providers.Provider, bool) {
 	return p, ok
 }
 
+// GetByCategory retrieves a provider instance by DB category in O(1) without allocations.
+func (r *Registry) GetByCategory(cat dbmuxv1.DBCategory) (providers.Provider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	p, ok := r.byCategory[cat]
+	return p, ok
+}
+
 const (
 	CapPostgres uint32 = 1 << 0 // 1
 	CapMySQL    uint32 = 1 << 1 // 2
@@ -57,11 +74,7 @@ const (
 	CapVector   uint32 = 1 << 5 // 32
 )
 
-// CapabilityMask returns the 6-bit binary mask representing active provider categories.
-func (r *Registry) CapabilityMask() uint32 {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
+func (r *Registry) recomputeCapabilityMaskLocked() {
 	var mask uint32
 	for _, p := range r.providers {
 		switch p.Category() {
@@ -79,7 +92,22 @@ func (r *Registry) CapabilityMask() uint32 {
 			mask |= CapVector
 		}
 	}
-	return mask
+	r.capMask = mask
+	r.capHeader = strconv.FormatUint(uint64(mask), 10)
+}
+
+// CapabilityMask returns the 6-bit binary mask representing active provider categories.
+func (r *Registry) CapabilityMask() uint32 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.capMask
+}
+
+// CapabilityHeader returns the precomputed capability mask as a string (avoids per-request fmt.Sprintf).
+func (r *Registry) CapabilityHeader() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.capHeader
 }
 
 // List returns summary information for all registered providers.
@@ -106,6 +134,12 @@ func (r *Registry) Unregister(id string) error {
 	if p, ok := r.providers[id]; ok {
 		err := p.Close()
 		delete(r.providers, id)
+		// Rebuild byCategory
+		r.byCategory = make(map[dbmuxv1.DBCategory]providers.Provider)
+		for _, remaining := range r.providers {
+			r.byCategory[remaining.Category()] = remaining
+		}
+		r.recomputeCapabilityMaskLocked()
 		return err
 	}
 	return fmt.Errorf("provider %s not found", id)
@@ -120,4 +154,7 @@ func (r *Registry) CloseAll() {
 		_ = p.Close()
 		delete(r.providers, id)
 	}
+	r.byCategory = make(map[dbmuxv1.DBCategory]providers.Provider)
+	r.capMask = 0
+	r.capHeader = "0"
 }

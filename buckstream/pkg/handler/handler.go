@@ -338,6 +338,14 @@ func (h *Handler) HandleProxyOrStatic(w http.ResponseWriter, r *http.Request) {
 		}
 		defer stream.Close()
 
+		// Over 5MB: Redirect to direct S3/GCS presigned GET URL if available
+		if meta.ContentLength > 5*1024*1024 {
+			if downloadURL, genErr := h.provider.GenerateDownloadURL(r.Context(), h.bucket, bucketKey, 15*time.Minute); genErr == nil && strings.HasPrefix(downloadURL, "http") {
+				http.Redirect(w, r, downloadURL, http.StatusFound)
+				return
+			}
+		}
+
 		w.Header().Set("Content-Type", meta.ContentType)
 		w.Header().Set("ETag", meta.ETag)
 		io.Copy(w, stream)

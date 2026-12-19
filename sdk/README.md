@@ -6,18 +6,18 @@ Official Client Libraries for the **ArcOps Cloud Platform**.
 
 ## 🚀 Public Registry Installation & Setup
 
-### 1. ⚡ TypeScript / JavaScript (`@arcops-cloud/sdk`)
+### 1. ⚡ TypeScript / JavaScript (`arcops`)
 
 ```bash
-npm install @arcops-cloud/sdk
+npm install arcops
 ```
 
 ```typescript
-import { createClient } from "@arcops-cloud/sdk";
+import { createClient } from "arcops";
 
 export const arcops = createClient({
-  gatewayUrl: "https://api.arcops.io",
-  apiKey: "arc_live_...",
+  gatewayUrl: "https://api.arcopscloud.in",
+  apiKey: "sbx_...",
 });
 
 // 🔑 ArcAuth APIs
@@ -41,18 +41,18 @@ const downloadUrl = await arcops.storage.getDownloadUrl("avatar.png");
 
 ---
 
-### 2. 🐍 Python (`arcops-cloud`)
+### 2. 🐍 Python (`arcops`)
 
 ```bash
-pip install arcops-cloud
+pip install arcops
 ```
 
 ```python
 from arcops import ArcOpsClient
 
 arcops = ArcOpsClient(
-    gateway_url="https://api.arcops.io",
-    api_key="arc_live_..."
+    gateway_url="https://api.arcopscloud.in",
+    api_key="sbx_..."
 )
 
 # 🔑 Auth & DB Query
@@ -84,8 +84,8 @@ import (
 
 func main() {
 	client := arcops.NewClient(arcops.Config{
-		GatewayURL: "https://api.arcops.io",
-		APIKey:     "arc_live_...",
+		GatewayURL: "https://api.arcopscloud.in",
+		APIKey:     "sbx_...",
 	})
 
 	ctx := context.Background()
@@ -133,7 +133,7 @@ import io.arcops.ArcOpsClient;
 
 public class Main {
     public static void main(String[] args) throws Exception {
-        ArcOpsClient arcops = new ArcOpsClient("http://localhost:8000", "arc_live_...", null, null);
+        ArcOpsClient arcops = new ArcOpsClient("https://api.arcopscloud.in", "sbx_...", null, null);
 
         // 1. Auth & Login
         arcops.auth.login("user@company.com", "password");

@@ -7,15 +7,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
+
+const DefaultGatewayURL = "https://api.arcopscloud.in"
 
 type Config struct {
 	GatewayURL     string
 	APIKey         string
 	AuthToken      string
 	ServiceRoleKey string
+	TenantID       string
 	HTTPClient     *http.Client
 }
 
@@ -40,9 +45,13 @@ func NewClient(cfg Config) *Client {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 15 * time.Second}
 	}
+	baseURL := strings.TrimSpace(cfg.GatewayURL)
+	if baseURL == "" {
+		baseURL = DefaultGatewayURL
+	}
 	c := &Client{
 		config:     cfg,
-		baseURL:    strings.TrimSuffix(cfg.GatewayURL, "/"),
+		baseURL:    strings.TrimSuffix(baseURL, "/"),
 		httpClient: cfg.HTTPClient,
 	}
 	c.Auth = &AuthModule{client: c}
@@ -64,6 +73,85 @@ func NewClient(cfg Config) *Client {
 	return c
 }
 
+func (c *Client) applyHeaders(req *http.Request) {
+	effectiveKey := c.config.APIKey
+	if effectiveKey == "" {
+		effectiveKey = c.config.ServiceRoleKey
+	}
+	if effectiveKey != "" {
+		req.Header.Set("apikey", effectiveKey)
+		if c.config.ServiceRoleKey != "" || strings.HasPrefix(effectiveKey, "admin_") {
+			req.Header.Set("X-Admin-Key", effectiveKey)
+			req.Header.Set("X-Service-Role-Key", effectiveKey)
+		} else if strings.HasPrefix(effectiveKey, "sbx_") {
+			req.Header.Set("X-Sandbox-Key", effectiveKey)
+		} else {
+			req.Header.Set("X-Anon-Key", effectiveKey)
+		}
+	}
+	if c.config.TenantID != "" {
+		req.Header.Set("X-Tenant-ID", c.config.TenantID)
+	}
+	if c.config.AuthToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.config.AuthToken)
+	}
+}
+
+func toStringSlice(params []any) []string {
+	out := make([]string, len(params))
+	for i, p := range params {
+		if p == nil {
+			out[i] = ""
+		} else {
+			out[i] = fmt.Sprint(p)
+		}
+	}
+	return out
+}
+
+func toStringValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
+}
+
+func toStringMap(v any) map[string]string {
+	out := map[string]string{}
+	if v == nil {
+		return out
+	}
+	if m, ok := v.(map[string]string); ok {
+		return m
+	}
+	if m, ok := v.(map[string]any); ok {
+		for k, val := range m {
+			out[k] = toStringValue(val)
+		}
+	}
+	return out
+}
+
+var ghSlugRegex = regexp.MustCompile(`(?i)github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$`)
+
+func extractRepoSlug(name, repoURL string) string {
+	raw := strings.TrimSpace(repoURL)
+	if raw == "" {
+		raw = strings.TrimSpace(name)
+	}
+	if m := ghSlugRegex.FindStringSubmatch(raw); len(m) > 1 {
+		return m[1]
+	}
+	return strings.TrimSuffix(raw, ".git")
+}
+
 func (c *Client) connectCall(ctx context.Context, procedure string, reqBody any) (map[string]any, error) {
 	b, err := json.Marshal(reqBody)
 	if err != nil {
@@ -76,15 +164,7 @@ func (c *Client) connectCall(ctx context.Context, procedure string, reqBody any)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if c.config.APIKey != "" {
-		req.Header.Set("X-Anon-Key", c.config.APIKey)
-	}
-	if c.config.ServiceRoleKey != "" {
-		req.Header.Set("X-Service-Role-Key", c.config.ServiceRoleKey)
-	}
-	if c.config.AuthToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.config.AuthToken)
-	}
+	c.applyHeaders(req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -124,15 +204,7 @@ func (c *Client) request(ctx context.Context, method, path string, body any) ([]
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if c.config.APIKey != "" {
-		req.Header.Set("X-Anon-Key", c.config.APIKey)
-	}
-	if c.config.ServiceRoleKey != "" {
-		req.Header.Set("X-Service-Role-Key", c.config.ServiceRoleKey)
-	}
-	if c.config.AuthToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.config.AuthToken)
-	}
+	c.applyHeaders(req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -215,21 +287,21 @@ func (m *AuthModule) GetOAuthURL(ctx context.Context, provider string) (string, 
 }
 
 func (m *AuthModule) CreateAPIKey(ctx context.Context, name string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "POST", "/api/auth/api-keys", map[string]string{"name": name})
+	resp, err := m.client.request(ctx, "POST", "/api/auth/keys", map[string]string{"name": name})
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 
 func (m *AuthModule) ListAPIKeys(ctx context.Context) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "GET", "/api/auth/api-keys", nil)
+	resp, err := m.client.request(ctx, "GET", "/api/auth/keys", nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 
 func (m *AuthModule) RevokeAPIKey(ctx context.Context, keyID string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "DELETE", "/api/auth/api-keys/"+keyID, nil)
+	resp, err := m.client.request(ctx, "DELETE", "/api/auth/keys?id="+url.QueryEscape(keyID), nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
@@ -263,66 +335,74 @@ type DBModule struct {
 }
 
 func (m *DBModule) Query(ctx context.Context, sql string, params []any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Postgres/Query", map[string]any{"sql": sql, "params": params})
+	return m.client.connectCall(ctx, "/dbmux.v1.Postgres/Query", map[string]any{"query": sql, "params": toStringSlice(params)})
 }
 
 func (m *DBModule) Exec(ctx context.Context, sql string, params []any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Postgres/Exec", map[string]any{"sql": sql, "params": params})
+	return m.client.connectCall(ctx, "/dbmux.v1.Postgres/Exec", map[string]any{"query": sql, "params": toStringSlice(params)})
 }
 
 type MySQLModule struct{ client *Client }
 func (m *MySQLModule) Query(ctx context.Context, sql string, params []any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.MySQL/Query", map[string]any{"sql": sql, "params": params})
+	return m.client.connectCall(ctx, "/dbmux.v1.MySQL/Query", map[string]any{"query": sql, "params": toStringSlice(params)})
 }
 func (m *MySQLModule) Exec(ctx context.Context, sql string, params []any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.MySQL/Exec", map[string]any{"sql": sql, "params": params})
+	return m.client.connectCall(ctx, "/dbmux.v1.MySQL/Exec", map[string]any{"query": sql, "params": toStringSlice(params)})
 }
 
 type SQLiteModule struct{ client *Client }
 func (m *SQLiteModule) Query(ctx context.Context, sql string, params []any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.SQLite/Query", map[string]any{"sql": sql, "params": params})
+	return m.client.connectCall(ctx, "/dbmux.v1.SQLite/Query", map[string]any{"query": sql, "params": toStringSlice(params)})
 }
 func (m *SQLiteModule) Exec(ctx context.Context, sql string, params []any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.SQLite/Exec", map[string]any{"sql": sql, "params": params})
+	return m.client.connectCall(ctx, "/dbmux.v1.SQLite/Exec", map[string]any{"query": sql, "params": toStringSlice(params)})
 }
 
 type MongoModule struct{ client *Client }
 func (m *MongoModule) Find(ctx context.Context, collection string, filter any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Mongo/Find", map[string]any{"collection": collection, "filter": filter})
+	filterJSON := "{}"
+	if filter != nil {
+		filterJSON = toStringValue(filter)
+	}
+	return m.client.connectCall(ctx, "/dbmux.v1.Mongo/Find", map[string]any{"collection": collection, "filter_json": filterJSON, "limit": 100})
 }
 func (m *MongoModule) Insert(ctx context.Context, collection string, document any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Mongo/Insert", map[string]any{"collection": collection, "document": document})
+	docJSON := "{}"
+	if document != nil {
+		docJSON = toStringValue(document)
+	}
+	return m.client.connectCall(ctx, "/dbmux.v1.Mongo/Insert", map[string]any{"collection": collection, "document_json": docJSON})
 }
 
 type VectorModule struct{ client *Client }
 func (m *VectorModule) Search(ctx context.Context, collection string, vector []float32, limit int) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Vector/Search", map[string]any{"collection": collection, "vector": vector, "limit": limit})
+	return m.client.connectCall(ctx, "/dbmux.v1.Vector/Search", map[string]any{"collection_name": collection, "vector": vector, "limit": limit})
 }
 func (m *VectorModule) Upsert(ctx context.Context, collection, id string, vector []float32, metadata any) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Vector/Upsert", map[string]any{"collection": collection, "id": id, "vector": vector, "metadata": metadata})
+	return m.client.connectCall(ctx, "/dbmux.v1.Vector/Insert", map[string]any{"collection_name": collection, "point_id": id, "vector": vector, "payload": toStringMap(metadata)})
 }
 
 // ── 3. KV, State, Queue, PubSub, Secret & Cron Modules ──────────────────────
 type KVModule struct{ client *Client }
 func (m *KVModule) Set(ctx context.Context, key string, value any, ttlSeconds int) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.KV/Set", map[string]any{"key": key, "value": value, "ttl_seconds": ttlSeconds})
+	return m.client.connectCall(ctx, "/dbmux.v1.KV/Set", map[string]any{"key": key, "value": toStringValue(value), "ttl_seconds": ttlSeconds})
 }
 func (m *KVModule) Get(ctx context.Context, key string) (map[string]any, error) {
 	return m.client.connectCall(ctx, "/dbmux.v1.KV/Get", map[string]string{"key": key})
 }
 func (m *KVModule) Delete(ctx context.Context, key string) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.KV/Delete", map[string]string{"key": key})
+	return m.client.connectCall(ctx, "/dbmux.v1.KV/Del", map[string]string{"key": key})
 }
 
 type StateModule struct{ client *Client }
 func (m *StateModule) Save(ctx context.Context, key string, value any, ttlSeconds int) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.State/SaveState", map[string]any{"key": key, "value": value, "ttl_seconds": ttlSeconds})
+	return m.client.connectCall(ctx, "/dbmux.v1.State/SaveState", map[string]any{"store_name": "default", "key": key, "value_json": toStringValue(value), "ttl_seconds": ttlSeconds})
 }
 func (m *StateModule) Get(ctx context.Context, key string) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.State/GetState", map[string]string{"key": key})
+	return m.client.connectCall(ctx, "/dbmux.v1.State/GetState", map[string]string{"store_name": "default", "key": key})
 }
 func (m *StateModule) Delete(ctx context.Context, key string) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.State/DeleteState", map[string]string{"key": key})
+	return m.client.connectCall(ctx, "/dbmux.v1.State/DeleteState", map[string]string{"store_name": "default", "key": key})
 }
 
 type QueueModule struct{ client *Client }
@@ -335,71 +415,85 @@ func (m *QueueModule) Dequeue(ctx context.Context, queueName string) (map[string
 
 type PubSubModule struct{ client *Client }
 func (m *PubSubModule) Publish(ctx context.Context, channel, payload string) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.PubSub/Publish", map[string]string{"channel": channel, "payload": payload})
+	return m.client.connectCall(ctx, "/dbmux.v1.PubSub/Publish", map[string]string{"topic": channel, "payload": payload})
 }
 
 type SecretModule struct{ client *Client }
 func (m *SecretModule) GetSecret(ctx context.Context, key string) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Secret/GetSecret", map[string]string{"key": key})
+	return m.client.connectCall(ctx, "/dbmux.v1.Secret/GetSecret", map[string]string{"store_name": "env", "secret_key": key})
 }
 func (m *SecretModule) GetBulkSecrets(ctx context.Context) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/dbmux.v1.Secret/GetBulkSecrets", map[string]any{})
+	return m.client.connectCall(ctx, "/dbmux.v1.Secret/GetBulkSecrets", map[string]string{"store_name": "env"})
 }
 
 type CronModule struct{ client *Client }
 func (m *CronModule) RegisterCron(ctx context.Context, cronName, cronExpr, payload string) (map[string]any, error) {
 	return m.client.connectCall(ctx, "/dbmux.v1.Cron/RegisterCron", map[string]string{
-		"cron_name": cronName, "cron_expr": cronExpr, "payload": payload,
+		"cron_id": cronName, "schedule": cronExpr, "payload_json": payload,
 	})
 }
 
 // ── 4. BuckStream Object Storage Module ─────────────────────────────────────
 type StorageModule struct{ client *Client }
 func (m *StorageModule) Upload(ctx context.Context, fileKey string, content []byte) (map[string]any, error) {
-	intent, err := m.client.connectCall(ctx, "/api/storage/intent", map[string]any{"filename": fileKey, "size": int64(len(content))})
+	intent, err := m.client.connectCall(ctx, "/api/storage/api/upload-intent", map[string]any{"filename": fileKey, "size": int64(len(content))})
 	if err != nil { return nil, err }
 	uploadURL, _ := intent["upload_url"].(string)
 	action, _ := intent["action"].(string)
 	if action == "proxy" && uploadURL != "" {
+		if !strings.HasPrefix(uploadURL, "/api/storage") {
+			uploadURL = "/api/storage" + uploadURL
+		}
 		req, err := http.NewRequestWithContext(ctx, "POST", m.client.baseURL+uploadURL, bytes.NewReader(content))
 		if err != nil { return nil, err }
 		req.Header.Set("Content-Type", "application/octet-stream")
-		if m.client.config.APIKey != "" { req.Header.Set("X-Anon-Key", m.client.config.APIKey) }
-		if m.client.config.ServiceRoleKey != "" { req.Header.Set("X-Service-Role-Key", m.client.config.ServiceRoleKey) }
-		if m.client.config.AuthToken != "" { req.Header.Set("Authorization", "Bearer "+m.client.config.AuthToken) }
+		m.client.applyHeaders(req)
 		resp, err := m.client.httpClient.Do(req)
 		if err != nil { return nil, err }
 		defer resp.Body.Close()
 		respData, err := io.ReadAll(resp.Body)
 		if err != nil { return nil, err }
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("BuckStream upload proxy error (%d): %s", resp.StatusCode, string(respData))
+		}
 		var res map[string]any
 		return res, json.Unmarshal(respData, &res)
+	} else if uploadURL != "" {
+		req, err := http.NewRequestWithContext(ctx, "PUT", uploadURL, bytes.NewReader(content))
+		if err != nil { return nil, err }
+		resp, err := m.client.httpClient.Do(req)
+		if err != nil { return nil, err }
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("BuckStream direct upload error (%d)", resp.StatusCode)
+		}
+		return map[string]any{"status": "uploaded", "key": intent["key"], "action": "direct"}, nil
 	}
 	return intent, nil
 }
 func (m *StorageModule) Download(ctx context.Context, fileKey string) (string, error) {
-	return m.client.baseURL + "/api/storage/download/" + fileKey, nil
+	return m.client.baseURL + "/api/storage/api/download/" + strings.TrimPrefix(fileKey, "/"), nil
 }
 func (m *StorageModule) List(ctx context.Context, prefix string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "GET", "/api/storage/list?prefix="+prefix, nil)
+	resp, err := m.client.request(ctx, "GET", "/api/storage/api/list?prefix="+url.QueryEscape(prefix), nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *StorageModule) Delete(ctx context.Context, fileKey string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "DELETE", "/api/storage/delete/"+fileKey, nil)
+	resp, err := m.client.request(ctx, "DELETE", "/api/storage/api/delete?key="+url.QueryEscape(fileKey), nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *StorageModule) GetUploadIntent(ctx context.Context, fileKey string) (map[string]any, error) {
-	return m.Upload(ctx, fileKey, 1024)
+	return m.client.connectCall(ctx, "/api/storage/api/upload-intent", map[string]any{"filename": fileKey, "size": int64(1024)})
 }
 func (m *StorageModule) DownloadFile(ctx context.Context, fileKey string) ([]byte, error) {
-	return m.client.request(ctx, "GET", "/api/storage/download/"+fileKey, nil)
+	return m.client.request(ctx, "GET", "/api/storage/api/download/"+strings.TrimPrefix(fileKey, "/"), nil)
 }
 func (m *StorageModule) GetDownloadURL(fileKey string) string {
-	return m.client.baseURL + "/api/storage/download/" + fileKey
+	return m.client.baseURL + "/api/storage/api/download/" + strings.TrimPrefix(fileKey, "/")
 }
 func (m *StorageModule) ListFiles(ctx context.Context, prefix string) (map[string]any, error) {
 	return m.List(ctx, prefix)
@@ -411,47 +505,56 @@ func (m *StorageModule) DeleteFile(ctx context.Context, fileKey string) (map[str
 // ── 5. Frontedge Deployment & Build Module ──────────────────────────────────
 type DeployModule struct{ client *Client }
 func (m *DeployModule) ListProjects(ctx context.Context) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "GET", "/api/frontedge/projects", nil)
+	resp, err := m.client.request(ctx, "GET", "/api/projects", nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *DeployModule) CreateProject(ctx context.Context, name, repoURL, framework string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "POST", "/api/frontedge/projects", map[string]string{
-		"name": name, "repository_url": repoURL, "framework": framework,
+	resp, err := m.client.request(ctx, "POST", "/api/projects", map[string]string{
+		"repo": extractRepoSlug(name, repoURL),
 	})
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *DeployModule) GetProject(ctx context.Context, projectID string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "GET", "/api/frontedge/projects/"+projectID, nil)
-	if err != nil { return nil, err }
-	var res map[string]any
-	return res, json.Unmarshal(resp, &res)
+	res, err := m.ListProjects(ctx)
+	if err == nil {
+		if projects, ok := res["projects"].([]any); ok {
+			for _, item := range projects {
+				if p, ok := item.(map[string]any); ok {
+					if p["id"] == projectID || p["repo"] == projectID {
+						return map[string]any{"project": p}, nil
+					}
+				}
+			}
+		}
+	}
+	return m.ListBuilds(ctx, projectID)
 }
 func (m *DeployModule) DeleteProject(ctx context.Context, projectID string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "DELETE", "/api/frontedge/projects/"+projectID, nil)
+	resp, err := m.client.request(ctx, "DELETE", "/api/projects/"+url.PathEscape(projectID), nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *DeployModule) TriggerBuild(ctx context.Context, projectID, branch string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "POST", "/api/frontedge/builds", map[string]string{
-		"project_id": projectID, "branch": branch,
+	resp, err := m.client.request(ctx, "POST", "/api/projects/"+url.PathEscape(projectID)+"/deploy", map[string]string{
+		"branch": branch,
 	})
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *DeployModule) ListBuilds(ctx context.Context, projectID string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "GET", "/api/frontedge/builds/"+projectID, nil)
+	resp, err := m.client.request(ctx, "GET", "/api/projects/"+url.PathEscape(projectID)+"/builds", nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *DeployModule) GetBuildLogs(ctx context.Context, buildID string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "GET", "/api/frontedge/builds/logs/"+buildID, nil)
+	resp, err := m.client.request(ctx, "GET", "/api/builds/"+url.PathEscape(buildID), nil)
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)

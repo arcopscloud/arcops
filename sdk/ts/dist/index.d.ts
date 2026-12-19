@@ -1,11 +1,13 @@
 /**
- * @arcops/sdk — 100% Complete Official ArcOps TypeScript Client SDK
+ * arcops — Official Unified TypeScript Client SDK for ArcOps Cloud Platform
  */
+export declare const DEFAULT_GATEWAY_URL = "https://api.arcopscloud.in";
 export interface ArcOpsConfig {
-    gatewayUrl: string;
+    gatewayUrl?: string;
     apiKey?: string;
     authToken?: string;
     serviceRoleKey?: string;
+    tenantId?: string;
 }
 export declare class ArcOpsClient {
     private config;
@@ -29,6 +31,11 @@ declare class BaseClient {
     constructor(baseUrl: string, config: ArcOpsConfig);
     protected request(method: string, path: string, body?: any): Promise<any>;
     protected connectCall(procedure: string, body: any): Promise<any>;
+    /**
+     * ConnectRPC Progressive Stream Procedure
+     * Yields chunks in real-time as they are emitted from the Go ConnectRPC backend.
+     */
+    protected connectStream<T = any>(procedure: string, body?: any, method?: "POST" | "GET"): AsyncGenerator<T>;
     protected post(path: string, body?: any): Promise<any>;
     protected get(path: string): Promise<any>;
     protected delete(path: string): Promise<any>;
@@ -61,6 +68,7 @@ export declare class AuthModule extends BaseClient {
     getOAuthURL(provider: "github" | "google"): Promise<string>;
     createAPIKey(data: {
         name: string;
+        role?: "sbx" | "anon" | "admin";
     }): Promise<any>;
     listAPIKeys(): Promise<any>;
     revokeAPIKey(keyId: string): Promise<any>;
@@ -81,11 +89,8 @@ export declare class DBModule extends BaseClient {
         exec: (sql: string, params?: any[]) => Promise<any>;
     };
     mongo: {
-        find: (collection: string, filter: any) => Promise<any>;
+        find: (collection: string, filter?: any, limit?: number) => Promise<any>;
         insert: (collection: string, document: any) => Promise<any>;
-        update: (collection: string, filter: any, update: any) => Promise<any>;
-        delete: (collection: string, filter: any) => Promise<any>;
-        count: (collection: string, filter: any) => Promise<any>;
     };
     vector: {
         search: (collection: string, vector: number[], limit?: number) => Promise<any>;
@@ -110,6 +115,7 @@ export declare class QueueModule extends BaseClient {
 }
 export declare class PubSubModule extends BaseClient {
     publish(channel: string, payload: string): Promise<any>;
+    subscribe(channel: string, timeoutSeconds?: number): AsyncGenerator<any>;
 }
 export declare class SecretModule extends BaseClient {
     getSecret(key: string): Promise<any>;
@@ -131,18 +137,22 @@ export declare class StorageModule extends BaseClient {
 export declare class DeployModule extends BaseClient {
     listProjects(): Promise<any>;
     createProject(data: {
-        name: string;
-        repositoryUrl: string;
-        framework: string;
+        name?: string;
+        repositoryUrl?: string;
+        framework?: string;
+        repo?: string;
+        rootDirectory?: string;
     }): Promise<any>;
     getProject(projectId: string): Promise<any>;
     deleteProject(projectId: string): Promise<any>;
     triggerBuild(data: {
         projectId: string;
         branch?: string;
+        rootDirectory?: string;
     }): Promise<any>;
     listBuilds(projectId: string): Promise<any>;
     getBuildLogs(buildId: string): Promise<any>;
+    streamBuildLogs(buildId: string): AsyncGenerator<any>;
 }
 export declare class TelemetryModule extends BaseClient {
     ingest(data: any): Promise<any>;

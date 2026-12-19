@@ -401,7 +401,7 @@ DBMux connects frontend and backend applications to 6 database engines (Postgres
 
 * **TypeScript / Node.js**:
   ```bash
-  npm install @arcops/sdk
+  npm install arcops
   # Or direct GitHub repository installation:
   npm install git+https://github.com/Parthtiw710/Arcops_1.0.git#main:Arcops_1.0/sdk/ts
   ```
@@ -432,7 +432,7 @@ DBMux connects frontend and backend applications to 6 database engines (Postgres
 ### 2. TypeScript Complete API Reference
 
 ```typescript
-import { createClient } from "@arcops/sdk";
+import { createClient } from "arcops";
 
 const arcops = createClient({
   gatewayUrl: "http://localhost:8000",

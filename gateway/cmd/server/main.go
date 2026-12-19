@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"gateway/pkg"
 )
@@ -71,8 +72,18 @@ func main() {
 	mux.HandleFunc("/api/auth/keys/validate", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Public key validation endpoint is blocked", http.StatusForbidden)
 	})
-	mux.Handle("/api/auth/", pkg.CorsMiddleware(pkg.RateLimitMiddleware(arcauthProxy)))
-	mux.Handle("/api/auth", pkg.CorsMiddleware(pkg.RateLimitMiddleware(arcauthProxy)))
+	mux.Handle("/api/auth/", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/auth", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+
+	// Turnkey Payments Proxy (Stripe & Razorpay Checkout - Unified Routes & Headers)
+	mux.Handle("/api/tenant/payments/", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/tenant/payments", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/v1/tenant/payments/", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/v1/tenant/payments", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/v1/payments/", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/v1/payments", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/payments/", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
+	mux.Handle("/api/payments", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(arcauthProxy))))
 
 	// 3. DBMux ConnectRPC Proxy (/rpc/*, /dbmux.v1.*, and /api/dbmux/*) — Enforce Auth
 	dbmuxProxy, err := pkg.CreateReverseProxy(cfg.DBMuxURL)
@@ -93,8 +104,8 @@ func main() {
 	mux.Handle("/api/storage/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/api/storage", buckstreamProxy)))))
 	mux.Handle("/api/storage", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(http.StripPrefix("/api/storage", buckstreamProxy)))))
 
-	// 5. Frontedge Cloudflare Pages Deployer Proxy (/api/frontedge/* and /api/projects) — Enforce Auth
-	frontedgeProxy, err := pkg.CreateReverseProxy(cfg.FrontedgeURL)
+	// 5. Frontedge Cloudflare Pages Deployer Proxy — Enforce Auth
+	frontedgeProxy, err := pkg.CreateFrontedgeProxy(cfg)
 	if err != nil {
 		log.Fatalf("Failed to initialize Frontedge proxy: %v", err)
 	}
@@ -102,18 +113,32 @@ func main() {
 	mux.Handle("/api/frontedge", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
 	mux.Handle("/api/projects/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
 	mux.Handle("/api/projects", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
+	mux.Handle("/api/builds/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
+	mux.Handle("/api/builds/stream/", pkg.CorsMiddleware(pkg.StripUntrustedHeadersMiddleware(pkg.RateLimitMiddleware(frontedgeProxy))))
+	mux.Handle("/api/user/repos", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
+	mux.Handle("/api/connect-github", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
+	mux.Handle("/api/connect-github/", pkg.CorsMiddleware(pkg.EnforceAuthMiddleware(cfg, pkg.RateLimitMiddleware(frontedgeProxy))))
 
 	// 6. OpenTelemetry & BYODB Ingestion
 	mux.Handle("/api/telemetry", pkg.CorsMiddleware(pkg.HandleTelemetryIngest(cfg)))
 	mux.Handle("/api/gateway/register-db", pkg.CorsMiddleware(pkg.HandleRegisterDB(cfg)))
 
-	rootHandler := pkg.AltSvcMiddleware(cfg.Port, pkg.RecoveryMiddleware(mux))
-
-	// Launch background HTTP/3 QUIC listener on UDP :<port>
-	pkg.StartQUICServer(cfg.Port, rootHandler)
-
-	log.Printf("🚀 [Gateway] Microservice running on http://0.0.0.0:%s (TCP + HTTP/3 QUIC UDP)", cfg.Port)
-	if err := http.ListenAndServe(":"+cfg.Port, rootHandler); err != nil {
+	rootHandler := pkg.RecoveryMiddleware(mux)
+	if os.Getenv("ENABLE_GATEWAY_QUIC") == "true" {
+		rootHandler = pkg.AltSvcMiddleware(cfg.Port, rootHandler)
+		// Launch background HTTP/3 QUIC listener on UDP :<port>
+		pkg.StartQUICServer(cfg.Port, rootHandler)
+		log.Printf("🚀 [Gateway] Microservice running on http://0.0.0.0:%s (TCP + HTTP/3 QUIC UDP)", cfg.Port)
+	} else {
+		log.Printf("🚀 [Gateway] Microservice running on http://0.0.0.0:%s (TCP)", cfg.Port)
+	}
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           rootHandler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server error: %v", err)
 	}
 }

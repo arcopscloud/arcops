@@ -180,6 +180,11 @@ jobs:
       - name: "Checkout Repository"
         uses: actions/checkout@v4
 
+      - name: "Set up Go"
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
       - name: "Set up Docker Buildx"
         uses: docker/setup-buildx-action@v3
 
@@ -187,6 +192,9 @@ jobs:
         run: |
           chmod +x test/run.sh || true
           chmod +x test/e2e.sh || true
+
+      - name: "Run E2E & Full Load Test Suite (Boot + E2E + k6 Peak Load)"
+        run: bash test/run.sh --skip-unit --skip-cve
 
   # ===========================================================================
   # 5. Production CD: Push Docker Images to GHCR (Runs ONLY if CI Passes)
@@ -196,6 +204,9 @@ jobs:
     needs: [security-cve-scan, go-quality-and-unit-tests, ts-web-build-check, e2e-testing]
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
@@ -236,21 +247,89 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: "Log in to Docker Hub"
+        if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: "Extract Docker Image Metadata & Tags"
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/arcops-${{ matrix.service.name }}
+          images: |
+            ghcr.io/arcopscloud/${{ matrix.service.name }}
+            name=docker.io/arcopscloud/${{ matrix.service.name }},enable=${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
             type=sha,format=short
             type=semver,pattern={{version}}
 
-      - name: "Build and Push Multi-Platform Docker Image to GHCR"
+      - name: "Build and Push Multi-Platform Docker Image to GHCR & Docker Hub"
         uses: docker/build-push-action@v5
         with:
           context: ${{ matrix.service.context }}
           file: ${{ matrix.service.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ===========================================================================
+  # 6. Production CD: Push All-in-One ArcOps Backend Image (GHCR + Docker Hub)
+  # ===========================================================================
+  build-and-push-arcops-allinone:
+    name: "Build & Push All-in-One Image (arcops)"
+    needs: [security-cve-scan, go-quality-and-unit-tests, ts-web-build-check, e2e-testing]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: "Checkout Repository"
+        uses: actions/checkout@v4
+
+      - name: "Set up QEMU for Multi-Platform Builds"
+        uses: docker/setup-qemu-action@v3
+
+      - name: "Set up Docker Buildx"
+        uses: docker/setup-buildx-action@v3
+
+      - name: "Log in to GitHub Container Registry (GHCR)"
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: "Log in to Docker Hub"
+        if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: "Extract Docker Image Metadata & Tags"
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ghcr.io/arcopscloud/arcops
+            name=docker.io/arcopscloud/arcops,enable=${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
+            type=sha,format=short
+            type=semver,pattern={{version}}
+
+      - name: "Build and Push All-in-One ArcOps Image to GHCR & Docker Hub"
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

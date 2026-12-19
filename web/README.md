@@ -1,50 +1,36 @@
-# 🎨 ArcOps Web — Unified Frontend Dashboard
+This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
-**ArcOps Web** is the state-of-the-art frontend application powering the **ArcOps** cloud platform. Built with React 19, TypeScript, Vite, TailwindCSS, and Lucide Icons, it provides a Vercel-grade developer experience for managing edge deployments, object storage, databases, and authentication.
+## Getting Started
 
----
-
-## ✨ Features & Consoles
-
-### 1. ⚡ Frontedge Console (`/frontedge`)
-- Vercel-style deployment workflow for GitHub repositories.
-- Custom **Root Directory** selector (`./apps/web`).
-- Bulk `.env` paste parser for secrets and environment variables.
-- 8-stage pipeline milestone parser and Geist dark canvas terminal log viewer.
-- Smooth wheel scrolling with `data-lenis-prevent="true"`.
-
-### 2. 🗄️ DBMux Console (`/dbmux`)
-- Interactive SQL Query Runner & Schema Visualizer for PostgreSQL, MySQL, SQLite, and MongoDB.
-- Real-time ConnectRPC streaming for query execution.
-
-### 3. 📦 BuckStream Console (`/buckstream`)
-- Drag-and-drop S3 Object Storage bucket explorer.
-- File upload, preview, link generation, and bucket management.
-
-### 4. 🔐 ArcAuth Console (`/arcauth`)
-- User management, API token generation, OAuth 2.0 connection badges.
-
----
-
-## 🚀 Tech Stack
-
-- **Framework**: React 19 + TypeScript + Vite 8
-- **Styling**: Vanilla CSS + TailwindCSS + Lenis Smooth Scroll
-- **Icons**: Lucide React
-- **Charts**: Recharts
-- **Build Output**: Optimized production bundle (`dist/`) compiled in < 700ms
-
----
-
-## 🛠️ Local Development
+First, run the development server:
 
 ```bash
-# Install dependencies
-npm install
-
-# Run Vite dev server
 npm run dev
-
-# Build production bundle
-npm run build
+# or
+yarn dev
+# or
+pnpm dev
+# or
+bun dev
 ```
+
+Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+
+You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+
+This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+
+## Learn More
+
+To learn more about Next.js, take a look at the following resources:
+
+- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
+- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+
+You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+
+## Deploy on Vercel
+
+The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+
+Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.

@@ -28,7 +28,7 @@ type cachedKeyResult struct {
 var (
 	keyCache    = map[string]*cachedKeyResult{}
 	keyCacheMu  sync.RWMutex
-	keyCacheTTL = 60 * time.Second
+	keyCacheTTL = 5 * time.Minute
 )
 
 func getCachedKey(hash string) (*cachedKeyResult, bool) {
@@ -69,7 +69,7 @@ func validateAPIKey(ctx context.Context, arcAuthURL, rawKey string) (userID, rol
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sharedPooledClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		if resp != nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
@@ -102,8 +102,67 @@ type JWTClaims struct {
 	Exp   int64  `json:"exp"`
 }
 
+type cachedJWTClaims struct {
+	claims JWTClaims
+	exp    time.Time
+}
+
+var (
+	jwtCache       sync.Map
+	jwtCleanerOnce sync.Once
+)
+
+func startJWTCleaner() {
+	jwtCleanerOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				now := time.Now()
+				jwtCache.Range(func(key, val any) bool {
+					if c, ok := val.(*cachedJWTClaims); ok && now.After(c.exp) {
+						jwtCache.Delete(key)
+					}
+					return true
+				})
+				keyCacheMu.Lock()
+				for hash, entry := range keyCache {
+					if now.After(entry.ExpiresAt) {
+						delete(keyCache, hash)
+					}
+				}
+				keyCacheMu.Unlock()
+			}
+		}()
+	})
+}
+
+// ResetJWTCache clears all cached JWT claims (for tests).
+func ResetJWTCache() {
+	jwtCache.Range(func(key, val any) bool {
+		jwtCache.Delete(key)
+		return true
+	})
+}
+
 func parseJWTClaims(tokenStr, secret string) *JWTClaims {
+	startJWTCleaner()
+
 	tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
+	if tokenStr == "" {
+		return nil
+	}
+
+	// 1. Fast path: check in-memory claim cache (sub-microsecond)
+	if val, ok := jwtCache.Load(tokenStr); ok {
+		if c, ok := val.(*cachedJWTClaims); ok {
+			if time.Now().Before(c.exp) {
+				return &c.claims
+			}
+			jwtCache.Delete(tokenStr)
+		}
+	}
+
 	parts := strings.Split(tokenStr, ".")
 	if len(parts) != 3 {
 		return nil
@@ -136,6 +195,20 @@ func parseJWTClaims(tokenStr, secret string) *JWTClaims {
 	if claims.Exp > 0 && time.Now().Unix() > claims.Exp {
 		return nil
 	}
+
+	// Cache verified claims for 60 seconds (or until token expiry, whichever is shorter)
+	ttl := 60 * time.Second
+	if claims.Exp > 0 {
+		tokenRemaining := time.Until(time.Unix(claims.Exp, 0))
+		if tokenRemaining < ttl && tokenRemaining > 0 {
+			ttl = tokenRemaining
+		}
+	}
+	jwtCache.Store(tokenStr, &cachedJWTClaims{
+		claims: claims,
+		exp:    time.Now().Add(ttl),
+	})
+
 	return &claims
 }
 
@@ -186,6 +259,18 @@ func isEmailInAdminList(email, adminEmailsList string) bool {
 // EnforceAuthMiddleware
 // ---------------------------------------------------------------------------
 
+// StripUntrustedHeadersMiddleware removes client-spoofed internal identity and rate-limit headers
+// on public/unauthenticated routes that do not run EnforceAuthMiddleware.
+func StripUntrustedHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("X-Tenant-ID")
+		r.Header.Del("X-User-ID")
+		r.Header.Del("X-Auth-Role")
+		r.Header.Del("X-Rate-Limit-RPS")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func EnforceAuthMiddleware(cfg GatewayConfig, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodOptions {
@@ -203,15 +288,18 @@ func EnforceAuthMiddleware(cfg GatewayConfig, next http.Handler) http.Handler {
 			return
 		}
 
-		// Strip client identity headers
-		r.Header.Del("X-Tenant-ID")
-		r.Header.Del("X-User-ID")
-		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		adminKey := getHeaderVal(r.Header, "X-Admin-Key", "X-Service-Role-Key")
-		anonKey := getHeaderVal(r.Header, "X-Anon-Key")
-		sandboxKey := getHeaderVal(r.Header, "X-Sandbox-Key", "X-Sandbox-ID")
+		// Extract any provided API Key from single standard header ('apikey') or legacy headers
+		rawAPIKey := getHeaderVal(r.Header, "apikey", "X-API-Key", "X-Admin-Key", "X-Service-Role-Key", "X-Anon-Key", "X-Sandbox-Key", "X-Sandbox-ID")
 
-		// 1. TOP PRIORITY #1: ADMIN JWT BEARER / COOKIE SESSION OVERRIDE
+		// Helper to set both headers for SDK/service parity across ST and MT
+		setIdentity := func(id, role string) {
+			r.Header.Set("X-Tenant-ID", id)
+			r.Header.Set("X-User-ID", id)
+			r.Header.Set("X-Auth-Role", role)
+		}
+
+		// 1. Check if tokenCandidate is in Bearer header or Cookie
+		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 		var tokenCandidate string
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			tokenCandidate = strings.TrimPrefix(authHeader, "Bearer ")
@@ -221,90 +309,68 @@ func EnforceAuthMiddleware(cfg GatewayConfig, next http.Handler) http.Handler {
 			tokenCandidate = cookie.Value
 		}
 
-		if tokenCandidate != "" {
-			claims := parseJWTClaims(tokenCandidate, cfg.JWTSecret)
-			if claims != nil {
-				userID := claims.Sub
-				if userID == "" {
-					userID = claims.Email
+		// If Bearer token is an API Key (not a 3-part JWT dot notation) or matches known key prefix
+		if rawAPIKey == "" && tokenCandidate != "" {
+			if strings.HasPrefix(tokenCandidate, "sbx_") ||
+				strings.HasPrefix(tokenCandidate, "admin_") ||
+				strings.HasPrefix(tokenCandidate, "anon_") ||
+				strings.HasPrefix(tokenCandidate, "arc_") ||
+				strings.HasPrefix(tokenCandidate, "api_") ||
+				!strings.Contains(tokenCandidate, ".") ||
+				(cfg.AdminKey != "" && tokenCandidate == cfg.AdminKey) ||
+				(cfg.AnonKey != "" && tokenCandidate == cfg.AnonKey) ||
+				(cfg.SandboxKey != "" && tokenCandidate == cfg.SandboxKey) {
+				rawAPIKey = tokenCandidate
+			}
+		}
+
+		// 2. UNIFIED SINGLE-HEADER API KEY RESOLUTION (Admin, Anon, or Sandbox)
+		if rawAPIKey != "" {
+			// Direct env key matches
+			if cfg.AdminKey != "" && rawAPIKey == cfg.AdminKey {
+				setIdentity("admin", "admin")
+				next.ServeHTTP(w, r)
+				return
+			}
+			if cfg.AnonKey != "" && rawAPIKey == cfg.AnonKey {
+				setIdentity("anon", "anon")
+				next.ServeHTTP(w, r)
+				return
+			}
+			if cfg.SandboxKey != "" && rawAPIKey == cfg.SandboxKey {
+				setIdentity("sandbox", "sbx")
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			// ArcAuth Database validation (ArcAuth determines whether key is admin, anon, or sbx)
+			if userID, role := validateAPIKey(r.Context(), cfg.ArcAuthURL, rawAPIKey); userID != "" {
+				if role == "sbx" || strings.HasPrefix(rawAPIKey, "sbx_") {
+					if !strings.HasPrefix(userID, "sandbox_") {
+						userID = "sandbox_" + userID
+					}
+					role = "sbx"
 				}
-				// If JWT contains Admin Email or Admin Role -> HIGHEST ROOT PRIVILEGE OVERRIDE
-				if (claims.Email != "" && isEmailInAdminList(claims.Email, cfg.AdminEmails)) || claims.Role == "admin" {
-					r.Header.Set("X-User-ID", userID)
-					r.Header.Set("X-Auth-Role", "admin")
+				setIdentity(userID, role)
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+
+		// 3. JWT VERIFICATION (User session tokens)
+		if tokenCandidate != "" {
+			if tokenClaims := parseJWTClaims(tokenCandidate, cfg.JWTSecret); tokenClaims != nil {
+				userID := tokenClaims.Sub
+				if userID == "" {
+					userID = tokenClaims.Email
+				}
+				// If JWT contains Admin Email or Admin Role -> ROOT PRIVILEGE
+				if (tokenClaims.Email != "" && isEmailInAdminList(tokenClaims.Email, cfg.AdminEmails)) || tokenClaims.Role == "admin" {
+					setIdentity(userID, "admin")
 					next.ServeHTTP(w, r)
 					return
 				}
-			}
-		}
-
-		// 2. ADMIN API KEY (X-Admin-Key, Authorization: Bearer <ARCOPS_ADMIN_KEY>)
-		if adminKey != "" || (strings.HasPrefix(authHeader, "Bearer ") && cfg.AdminKey != "" && strings.TrimPrefix(authHeader, "Bearer ") == cfg.AdminKey) {
-			token := adminKey
-			if token == "" {
-				token = strings.TrimPrefix(authHeader, "Bearer ")
-			}
-
-			if cfg.AdminKey != "" && token == cfg.AdminKey {
-				r.Header.Set("X-User-ID", "admin")
-				r.Header.Set("X-Auth-Role", "admin")
-				next.ServeHTTP(w, r)
-				return
-			}
-			if userID, role := validateAPIKey(r.Context(), cfg.ArcAuthURL, token); userID != "" && (role == "admin" || role == "api") {
-				r.Header.Set("X-User-ID", userID)
-				r.Header.Set("X-Auth-Role", role)
-				next.ServeHTTP(w, r)
-				return
-			}
-		}
-
-		// 2. ANON KEY
-		if anonKey != "" {
-			if cfg.AnonKey != "" && anonKey == cfg.AnonKey {
-				r.Header.Set("X-User-ID", "anon")
-				r.Header.Set("X-Auth-Role", "anon")
-				next.ServeHTTP(w, r)
-				return
-			}
-			if userID, role := validateAPIKey(r.Context(), cfg.ArcAuthURL, anonKey); userID != "" && role == "anon" {
-				r.Header.Set("X-User-ID", userID)
-				r.Header.Set("X-Auth-Role", "anon")
-				next.ServeHTTP(w, r)
-				return
-			}
-		}
-
-		// 3. SANDBOX KEY
-		if sandboxKey != "" {
-			if cfg.SandboxKey != "" && sandboxKey == cfg.SandboxKey {
-				r.Header.Set("X-User-ID", "sandbox")
-				r.Header.Set("X-Auth-Role", "sbx")
-				next.ServeHTTP(w, r)
-				return
-			}
-			if userID, role := validateAPIKey(r.Context(), cfg.ArcAuthURL, sandboxKey); userID != "" && role == "sbx" {
-				r.Header.Set("X-User-ID", userID)
-				r.Header.Set("X-Auth-Role", "sbx")
-				next.ServeHTTP(w, r)
-				return
-			}
-		}
-
-		// 5. REGULAR AUTHENTICATED USER JWT or API KEY FALLBACK
-		if tokenCandidate != "" {
-			claims := parseJWTClaims(tokenCandidate, cfg.JWTSecret)
-			if claims != nil && claims.Sub != "" {
-				r.Header.Set("X-User-ID", claims.Sub)
-				r.Header.Set("X-Auth-Role", "authenticated")
-				next.ServeHTTP(w, r)
-				return
-			}
-
-			// Fallback check via ArcAuth API key validation
-			if userID, role := validateAPIKey(r.Context(), cfg.ArcAuthURL, tokenCandidate); userID != "" {
-				r.Header.Set("X-User-ID", userID)
-				r.Header.Set("X-Auth-Role", role)
+				setIdentity(userID, "authenticated")
 				next.ServeHTTP(w, r)
 				return
 			}

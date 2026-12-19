@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 	"time"
 
 	dbmuxv1 "dbmux/gen/dbmux/v1"
@@ -13,6 +14,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+var pgQueueTableOnce sync.Once
 
 // QueueEngine provides at-least-once queue operations backed by Redis RPUSH/LPOP first,
 // falling back to Postgres table with SKIP LOCKED for durable delivery.
@@ -26,14 +29,10 @@ func NewQueueEngine(reg *registry.Registry) *QueueEngine {
 
 // findRedis returns the first registered *redis.Client, or nil.
 func (e *QueueEngine) findRedis() *redis.Client {
-	for _, p := range e.reg.List() {
-		if p.Category == dbmuxv1.DBCategory_DB_CATEGORY_REDIS {
-			if prov, ok := e.reg.Get(p.ProviderId); ok {
-				if kv, ok := prov.(providers.KVProvider); ok {
-					if rc, ok := kv.RawClient().(*redis.Client); ok {
-						return rc
-					}
-				}
+	if p, ok := e.reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_REDIS); ok {
+		if kv, ok := p.(providers.KVProvider); ok {
+			if rc, ok := kv.RawClient().(*redis.Client); ok {
+				return rc
 			}
 		}
 	}
@@ -42,13 +41,9 @@ func (e *QueueEngine) findRedis() *redis.Client {
 
 // findPostgres returns the first registered Postgres SQL provider, or nil.
 func (e *QueueEngine) findPostgres() providers.SQLProvider {
-	for _, p := range e.reg.List() {
-		if p.Category == dbmuxv1.DBCategory_DB_CATEGORY_POSTGRES {
-			if prov, ok := e.reg.Get(p.ProviderId); ok {
-				if sqlProv, ok := prov.(providers.SQLProvider); ok {
-					return sqlProv
-				}
-			}
+	if p, ok := e.reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_POSTGRES); ok {
+		if sqlProv, ok := p.(providers.SQLProvider); ok {
+			return sqlProv
 		}
 	}
 	return nil
@@ -101,17 +96,20 @@ func (e *QueueEngine) Dequeue(ctx context.Context, queueName string) (string, bo
 
 // --- Postgres fallback queue (durable, SKIP LOCKED) ---
 
-// pgEnqueue inserts a job into the dbmux_queue table (auto-created if missing).
+// pgEnqueue inserts a job into the dbmux_queue table (auto-created once if missing).
 func (e *QueueEngine) pgEnqueue(ctx context.Context, sqlProv providers.SQLProvider, queueName, payload string) error {
-	// Auto-create table on first use
-	createSQL := `CREATE TABLE IF NOT EXISTS dbmux_queue (
-		id          BIGSERIAL PRIMARY KEY,
-		queue_name  TEXT        NOT NULL,
-		payload     TEXT        NOT NULL,
-		enqueued_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-	)`
-	if _, err := sqlProv.Exec(ctx, createSQL, nil); err != nil {
-		return fmt.Errorf("postgres queue table creation failed: %w", err)
+	var tableErr error
+	pgQueueTableOnce.Do(func() {
+		createSQL := `CREATE TABLE IF NOT EXISTS dbmux_queue (
+			id          BIGSERIAL PRIMARY KEY,
+			queue_name  TEXT        NOT NULL,
+			payload     TEXT        NOT NULL,
+			enqueued_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`
+		_, tableErr = sqlProv.Exec(ctx, createSQL, nil)
+	})
+	if tableErr != nil {
+		return fmt.Errorf("postgres queue table creation failed: %w", tableErr)
 	}
 	if _, err := sqlProv.Exec(ctx,
 		"INSERT INTO dbmux_queue (queue_name, payload, enqueued_at) VALUES ($1, $2, $3)",

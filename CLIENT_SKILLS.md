@@ -21,13 +21,13 @@ X-Service-Role-Key: arc_secret_...
 
 ## 📦 2. Package Manager Installation & Initialization (All 4 Languages)
 
-### 1. ⚡ TypeScript / JavaScript (`@arcops-cloud/sdk`)
+### 1. ⚡ TypeScript / JavaScript (`arcops`)
 ```bash
-npm install @arcops-cloud/sdk
+npm install arcops
 ```
 
 ```typescript
-import { createClient } from "@arcops-cloud/sdk";
+import { createClient } from "arcops";
 
 export const arcops = createClient({
   gatewayUrl: "http://localhost:8000",
@@ -38,9 +38,9 @@ export const arcops = createClient({
 
 ---
 
-### 2. 🐍 Python (`arcops-cloud`)
+### 2. 🐍 Python (`arcops`)
 ```bash
-pip install arcops-cloud
+pip install arcops
 ```
 
 ```python
@@ -179,16 +179,16 @@ public class Main {
 
 ### 🎯 Automatic Smart Upload & Download Engine
 
-The client SDK method `arcops.storage.upload(fileKey, file)` automatically calculates file size from the passed `File`, `Blob`, `Buffer`, or `string`, sends intent to `POST /api/storage/intent`, and dynamically executes the optimal transfer mode:
+The client SDK method `arcops.storage.upload(fileKey, file)` automatically calculates file size from the passed `File`, `Blob`, `Buffer`, or `string`, sends intent to `POST /api/storage/api/upload-intent`, and dynamically executes the optimal transfer mode:
 * **Files $\le$ 5MB**: Uploads via **Broker Proxy Stream** (`POST /api/upload/proxy?key=...`).
 * **Files $>$ 5MB**: Uploads via direct **Presigned S3/GCS PUT URL**.
 
 | SDK Function Call | HTTP Verb & Endpoint | Raw Request JSON Payload | Raw Response JSON Payload |
 |:---|:---|:---|:---|
-| `upload(fileKey, file)` | `POST /api/storage/intent` & `/api/upload/proxy` | `{"filename":"avatar.png","size":1024}` | `{"status":"uploaded","key":"uploads/avatar.png"}` |
-| `download(fileKey)` | `GET /api/storage/download/{key}` | *(None)* | Binary Stream ($\le$ 5MB) or HTTP 302 Redirect ($>$ 5MB) |
-| `list(prefix)` | `GET /api/storage/list?prefix=...` | *(None)* | `{"files":[{"key":"file1.png","size":1024}]}` |
-| `delete(fileKey)` | `DELETE /api/storage/delete/{key}` | *(None)* | `{"message":"File deleted"}` |
+| `upload(fileKey, file)` | `POST /api/storage/api/upload-intent` & `/api/upload/proxy` | `{"filename":"avatar.png","size":1024}` | `{"status":"uploaded","key":"uploads/avatar.png"}` |
+| `download(fileKey)` | `GET /api/storage/api/download/{key}` | *(None)* | Binary Stream or HTTP 302 Redirect |
+| `list(prefix)` | `GET /api/storage/api/list?prefix=...` | *(None)* | `{"objects":["uploads/file1.png"]}` |
+| `delete(fileKey)` | `DELETE /api/storage/api/delete?key=...` | *(None)* | `{"status":"deleted","key":"..."}` |
 
 ---
 

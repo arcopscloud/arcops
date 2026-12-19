@@ -42,13 +42,35 @@ func NewAuthInterceptor(anonKey, serviceRoleKey, jwtSecret string) connect.Unary
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			header := req.Header()
 
-			// Check headers for keys
-			providedAnonKey := getHeaderValue(header, "X-Anon-Key", "x-anon-key")
-			providedServiceKey := getHeaderValue(header, "X-Service-Role-Key", "x-service-role-key")
+			// Check headers for keys and identity
+			providedAnonKey := getHeaderValue(header, "X-Anon-Key", "x-anon-key", "apikey")
+			providedServiceKey := getHeaderValue(header, "X-Service-Role-Key", "x-service-role-key", "X-Admin-Key", "x-admin-key")
 			authHeader := getHeaderValue(header, "Authorization", "authorization")
+			gatewayTenantID := getHeaderValue(header, "X-Tenant-ID", "x-tenant-id")
+			gatewayUserID := getHeaderValue(header, "X-User-ID", "x-user-id")
+			gatewayRole := getHeaderValue(header, "X-Auth-Role", "x-auth-role")
 
 			authCtx := &AuthContext{
 				Role: "authenticated",
+			}
+
+			// 0. Gateway-verified identity (Primary path when routed through Gateway)
+			// Matches MT behavior: Gateway verifies credentials and sets X-Tenant-ID / X-User-ID.
+			if gatewayTenantID != "" || gatewayUserID != "" {
+				authCtx.IsAuthenticated = true
+				if gatewayUserID != "" {
+					authCtx.UserID = gatewayUserID
+				} else {
+					authCtx.UserID = gatewayTenantID
+				}
+				authCtx.TenantID = gatewayTenantID
+				if gatewayRole != "" {
+					authCtx.Role = gatewayRole
+				}
+				if gatewayRole == "admin" || gatewayRole == "service_role" || gatewayRole == "sbx" {
+					authCtx.IsAdmin = true
+				}
+				return next(WithAuthContext(ctx, authCtx), req)
 			}
 
 			// If no keys configured in server env (dev mode), grant admin access by default
@@ -96,7 +118,23 @@ func NewAuthInterceptor(anonKey, serviceRoleKey, jwtSecret string) connect.Unary
 				return next(WithAuthContext(ctx, authCtx), req)
 			}
 
-			// 3. Fallback: Reject request if neither key matched
+			// 3. Direct JWT verification without separate API key (Supabase/ArcOps standard)
+			if authHeader != "" && jwtSecret != "" {
+				if claims, err := ParseAndVerifyJWT(authHeader, jwtSecret); err == nil {
+					authCtx.IsAuthenticated = true
+					authCtx.UserID = claims.Sub
+					authCtx.TenantID = claims.TenantID
+					if claims.Role == "admin" || claims.Role == "service_role" {
+						authCtx.IsAdmin = true
+					}
+					if claims.Role != "" {
+						authCtx.Role = claims.Role
+					}
+					return next(WithAuthContext(ctx, authCtx), req)
+				}
+			}
+
+			// 4. Fallback: Reject request if neither key nor JWT matched
 			return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("unauthorized: missing or invalid API key"))
 		}
 	}
@@ -133,13 +171,23 @@ func NewRecoveryInterceptor() connect.UnaryInterceptorFunc {
 	}
 }
 
+// capabilityHeaderProvider allows zero-allocation capability header injection.
+type capabilityHeaderProvider interface {
+	CapabilityHeader() string
+}
+
 // NewCapabilityInterceptor injects X-DBMux-Capabilities header into every ConnectRPC response.
 func NewCapabilityInterceptor(reg interface{ CapabilityMask() uint32 }) connect.UnaryInterceptorFunc {
+	capHeaderProv, hasHeader := reg.(capabilityHeaderProvider)
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			resp, err := next(ctx, req)
 			if resp != nil {
-				resp.Header().Set("X-DBMux-Capabilities", fmt.Sprintf("%d", reg.CapabilityMask()))
+				if hasHeader {
+					resp.Header().Set("X-DBMux-Capabilities", capHeaderProv.CapabilityHeader())
+				} else {
+					resp.Header().Set("X-DBMux-Capabilities", fmt.Sprintf("%d", reg.CapabilityMask()))
+				}
 			}
 			return resp, err
 		}

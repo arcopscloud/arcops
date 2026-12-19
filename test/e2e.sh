@@ -49,7 +49,28 @@ assert_status() {
 }
 
 # Extract a JSON field from last response
-_json() { grep -o "\"$1\":\"[^\"]*" /tmp/arcops_e2e_resp.json 2>/dev/null | head -1 | cut -d'"' -f4 || true; }
+_json() {
+  python3 -c 'import json,sys
+k=sys.argv[1]
+def find(obj):
+  if isinstance(obj,dict):
+    if k in obj and obj[k] is not None and not isinstance(obj[k],(dict,list)):
+      return obj[k]
+    for v in obj.values():
+      r=find(v)
+      if r is not None: return r
+  elif isinstance(obj,list):
+    for item in obj:
+      r=find(item)
+      if r is not None: return r
+  return None
+try:
+  d=json.load(open("/tmp/arcops_e2e_resp.json"))
+  r=find(d)
+  print("" if r is None else r)
+except Exception:
+  pass' "$1" 2>/dev/null || true
+}
 
 # ── Wait for gateway ──────────────────────────────────────────────────────────
 echo -e "${BOLD}Waiting for gateway at ${GATEWAY} …${NC}"
@@ -343,7 +364,7 @@ if [[ -n "$UPLOAD_URL" ]]; then
   FULL_UPLOAD_URL="${GATEWAY}/api/storage${UPLOAD_URL}"
   [[ "$UPLOAD_URL" == "/api/storage"* ]] && FULL_UPLOAD_URL="${GATEWAY}${UPLOAD_URL}"
   UPLOAD_STATUS=$(curl -s -o /tmp/arcops_e2e_resp.json -w "%{http_code}" \
-    -X PUT "${FULL_UPLOAD_URL}" \
+    -X POST "${FULL_UPLOAD_URL}" \
     -H "Authorization: Bearer ${TOKEN_A}" \
     -H "Content-Type: text/plain" \
     --data-binary "hello-e2e-test" 2>/dev/null || true)
@@ -381,11 +402,31 @@ assert_status "Frontedge health" 200 GET "${GATEWAY}/health"
 assert_status "List projects (Tenant A)" "2xx" GET "${GATEWAY}/api/projects" \
   "" -H "Authorization: Bearer ${TOKEN_A}"
 
-# Create project
-assert_status "Create project (Tenant A)" "2xx" POST "${GATEWAY}/api/projects" \
-  "{\"repo\":\"testorg/e2e-test-repo-${TIMESTAMP}\",\"installation_id\":999}" \
-  -H "Authorization: Bearer ${TOKEN_A}"
-PROJECT_ID=$(_json id)
+# Check Frontedge status to see whether live Cloudflare credentials are present
+CF_CONFIGURED=$(curl -s -H "Authorization: Bearer ${TOKEN_A}" "${GATEWAY}/api/frontedge/status" 2>/dev/null \
+  | python3 -c 'import sys,json; print(str(json.load(sys.stdin).get("cloudflare_configured", False)).lower())' 2>/dev/null || echo "false")
+
+if [[ "$CF_CONFIGURED" != "true" ]]; then
+  # Hermetic mode (no live Cloudflare creds): verify the API validates & rejects cleanly
+  CREATE_CODE=$(curl -s -o /tmp/arcops_e2e_resp.json -w "%{http_code}" \
+    -X POST "${GATEWAY}/api/projects" \
+    -H "Authorization: Bearer ${TOKEN_A}" \
+    -H "Content-Type: application/json" \
+    -d "{\"repo\":\"testorg/e2e-test-repo-${TIMESTAMP}\",\"installation_id\":999}" 2>/dev/null || true)
+  CREATE_BODY=$(cat /tmp/arcops_e2e_resp.json 2>/dev/null || true)
+  if [[ "$CREATE_CODE" == "400" && "$CREATE_BODY" == *"Cloudflare credentials"* ]]; then
+    _pass "Create project API validates missing Cloudflare creds [HTTP 400]"
+  else
+    _fail "Create project API validation" "Expected HTTP 400 mentioning Cloudflare credentials, got HTTP $CREATE_CODE — $CREATE_BODY"
+  fi
+  PROJECT_ID=""
+else
+  # Create project (live Cloudflare creds present)
+  assert_status "Create project (Tenant A)" "2xx" POST "${GATEWAY}/api/projects" \
+    "{\"repo\":\"testorg/e2e-test-repo-${TIMESTAMP}\",\"installation_id\":999}" \
+    -H "Authorization: Bearer ${TOKEN_A}"
+  PROJECT_ID=$(_json id)
+fi
 
 if [[ -n "$PROJECT_ID" ]]; then
   _pass "Project created: ${PROJECT_ID}"

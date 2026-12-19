@@ -1,7 +1,23 @@
+"use client";
+
 import React, { useState, useEffect } from "react";
-import { Table, Search, Plus, MoreVertical, Eye, Database, Layers, Check, X, RefreshCw, Terminal } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import {
+  Table,
+  Table2,
+  Search,
+  Plus,
+  MoreVertical,
+  Check,
+  X,
+  RefreshCw,
+  Terminal,
+  ArrowLeft,
+  Database,
+  Layers,
+} from "lucide-react";
 import { dbmux, DbTableInfo } from "@/lib/dbmux";
+import { useDatabaseFullSchemaQuery, useInvalidateArcOps } from "@/hooks/use-arcops-queries";
 
 interface NewColumnInput {
   id: string;
@@ -13,9 +29,14 @@ interface NewColumnInput {
 
 export function TablesPage() {
   const [searchTerm, setSearchTerm] = useState("");
-  const [tables, setTables] = useState<DbTableInfo[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Tier 2: Inherit schema data directly from TanStack Query (auto-cached from Tier 1)
+  const { data: fullSchema, isLoading: loading } = useDatabaseFullSchemaQuery();
+  const tables = fullSchema?.summaryTables || [];
+  const { invalidateSchema } = useInvalidateArcOps();
+
   const [selectedTableColumns, setSelectedTableColumns] = useState<string | null>(null);
+  const [columnsData, setColumnsData] = useState<{ name: string; type: string; isNullable: boolean }[]>([]);
+  const [loadingCols, setLoadingCols] = useState(false);
 
   // New Table Modal State
   const [isCreateTableOpen, setIsCreateTableOpen] = useState(false);
@@ -27,21 +48,25 @@ export function TablesPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const fetchTables = async () => {
-    setLoading(true);
-    try {
-      const data = await dbmux.getTables();
-      setTables(data);
-    } catch {
-      // Fallback
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  // Tier 2 Direct Cache: Inherit columns directly from already cached full schema! Zero duplicate SQL calls!
   useEffect(() => {
-    fetchTables();
-  }, []);
+    if (!selectedTableColumns || !fullSchema?.tables) {
+      setColumnsData([]);
+      return;
+    }
+    const found = fullSchema.tables.find((t) => t.name === selectedTableColumns);
+    if (found) {
+      setColumnsData(
+        found.columns.map((c) => ({
+          name: c.name,
+          type: c.type,
+          isNullable: c.isNullable,
+        }))
+      );
+    } else {
+      setColumnsData([]);
+    }
+  }, [selectedTableColumns, fullSchema]);
 
   const filteredTables = tables.filter((t) =>
     t.name.toLowerCase().includes(searchTerm.toLowerCase())
@@ -100,12 +125,17 @@ export function TablesPage() {
 
       const pkSql = c.isPk ? " PRIMARY KEY" : "";
       const nullSql = !c.isNullable && !c.isPk ? " NOT NULL" : "";
-      const defaultSql = c.type === "uuid" && c.isPk ? " DEFAULT gen_random_uuid()" : c.type.includes("timestamp") ? " DEFAULT NOW()" : "";
+      const defaultSql =
+        c.type === "uuid" && c.isPk
+          ? " DEFAULT gen_random_uuid()"
+          : c.type.includes("timestamp")
+          ? " DEFAULT NOW()"
+          : "";
 
       return `  "${c.name.trim()}" ${typeSql}${pkSql}${nullSql}${defaultSql}`;
     });
 
-    const createSql = `CREATE TABLE "${newTableName.trim().toLowerCase()}" (\n${colSqls.join(",\n")}\n);`;
+    const createSql = `CREATE TABLE IF NOT EXISTS "${newTableName.trim().toLowerCase()}" (\n${colSqls.join(",\n")}\n);`;
 
     try {
       await dbmux.executeSQL(createSql);
@@ -115,7 +145,7 @@ export function TablesPage() {
         { id: "1", name: "id", type: "uuid", isPk: true, isNullable: false },
         { id: "2", name: "created_at", type: "timestamptz", isPk: false, isNullable: false },
       ]);
-      await fetchTables();
+      invalidateSchema();
     } catch (err: any) {
       setCreateError(err?.message || "Failed to create table. Please check table/column names.");
     } finally {
@@ -124,158 +154,185 @@ export function TablesPage() {
   };
 
   return (
-    <div className="w-[96vw] max-w-[1700px] mx-auto my-6 flex flex-col gap-5 font-sans px-2">
-      {/* Header Title */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 px-5 py-3 sm:py-3.5 rounded-xl border border-white/10 bg-zinc-900/90 backdrop-blur-xl shadow-lg relative overflow-hidden">
-        <div className="flex items-center gap-3 flex-wrap relative z-10">
-          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white font-sans">
-            Database Tables
+    <div className="w-full max-w-9xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      {/* Breadcrumb & Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-zinc-800">
+        <div>
+          <div className="flex items-center gap-2 text-xs text-zinc-300 font-mono mb-1">
+            <Link href="/dashboard" className="hover:underline flex items-center gap-1">
+              <ArrowLeft className="size-3" /> Dashboard
+            </Link>
+            <span>/</span>
+            <span>Relational Schema</span>
+          </div>
+          <h1 className="text-xl md:text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
+            <span>DB Tables Browser</span>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-zinc-900 text-zinc-200 border border-zinc-700">
+              {filteredTables.length} tables
+            </span>
           </h1>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-sans font-semibold bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 shadow-xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            PostgreSQL RLS Active
-          </span>
+          <p className="text-xs text-zinc-400 mt-1">
+            Browse schema definitions, inspect table constraints, and execute DDL operations.
+          </p>
         </div>
 
-        <div className="flex items-center gap-3 relative z-10 w-full sm:w-auto">
-          <Button
+        {/* Header Actions */}
+        <div className="flex items-center gap-3">
+          <button
             onClick={() => window.dispatchEvent(new Event("open_sql_drawer"))}
-            variant="outline"
-            className="h-9 px-3.5 border-purple-500/40 bg-purple-500/10 text-purple-300 hover:bg-purple-500/20 hover:text-white font-sans font-semibold text-xs sm:text-sm gap-2 shadow-xs transition-all cursor-pointer rounded-lg"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-mono bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white transition-colors cursor-pointer"
           >
-            <Terminal className="size-4 text-purple-400" />
+            <Terminal className="size-3.5 text-zinc-300" />
             <span>SQL Editor</span>
-          </Button>
-          <Button
+          </button>
+
+          <button
             onClick={() => setIsCreateTableOpen(true)}
-            className="h-9 px-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-sans font-bold text-xs sm:text-sm gap-1.5 shadow-sm shadow-emerald-600/20 transition-all cursor-pointer rounded-lg"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#7950ee] hover:bg-[#6940de] text-white shadow-xs transition-colors cursor-pointer"
           >
-            <Plus className="size-4" />
-            <span>New table</span>
-          </Button>
+            <Plus className="size-3.5" />
+            <span>New Table</span>
+          </button>
         </div>
       </div>
 
-      {/* Top Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row items-center justify-between p-3.5 sm:p-4 rounded-2xl border border-white/10 bg-zinc-900/90 backdrop-blur-xl shadow-lg gap-4">
-        <div className="flex items-center gap-3 w-full sm:w-auto">
-          {/* Schema Selector */}
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-950/80 border border-white/10 text-xs sm:text-sm font-sans text-zinc-200">
-            <span className="text-zinc-400">schema</span>
-            <span className="font-bold text-purple-300">public</span>
-          </div>
-
-          {/* Search Box */}
-          <div className="relative flex-1 sm:w-80">
-            <Search className="size-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="text"
-              placeholder="Search tables..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full h-10 pl-10 pr-4 rounded-xl bg-zinc-950/80 border border-white/10 text-xs sm:text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500/60 focus:ring-1 focus:ring-purple-500/40 transition-all font-sans"
-            />
-          </div>
+      {/* Filter / Search Bar */}
+      <div className="flex items-center justify-between gap-4 p-3 rounded-xl border border-zinc-800 bg-black">
+        <div className="relative flex-1 max-w-sm">
+          <Search className="size-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500" />
+          <input
+            type="text"
+            placeholder="Search tables by name..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full h-8 pl-9 pr-3 rounded-lg bg-zinc-900/80 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500/60 font-mono transition-all"
+          />
         </div>
 
-        <span className="text-xs sm:text-sm font-sans text-zinc-400 font-semibold bg-zinc-950/80 px-3.5 py-2 rounded-xl border border-white/5">
-          {filteredTables.length} tables found
-        </span>
+        <div className="flex items-center gap-3 text-xs text-zinc-400">
+          <Link
+            href="/schema-visualizer"
+            className="inline-flex items-center gap-1.5 text-xs text-zinc-300 hover:text-zinc-200 transition-colors font-medium"
+          >
+            <Layers className="size-3.5" />
+            <span>Open Schema Visualizer &rarr;</span>
+          </Link>
+        </div>
       </div>
 
       {/* Tables Data Grid */}
-      <div className="w-full rounded-2xl border border-white/10 bg-zinc-900/90 backdrop-blur-xl overflow-hidden shadow-2xl">
+      <div className="rounded-xl border border-zinc-800 bg-black overflow-hidden shadow-xs">
         <div className="overflow-x-auto">
-          <table className="w-full text-left font-sans">
-            <thead className="bg-zinc-950/90 text-zinc-400 border-b border-white/10 uppercase text-xs tracking-wider font-sans">
+          <table className="table-auto w-full text-left text-xs">
+            <thead className="bg-zinc-900/60 text-zinc-400 border-b border-zinc-800 font-mono uppercase text-[11px]">
               <tr>
-                <th className="py-4 px-6 font-bold">NAME</th>
-                <th className="py-4 px-6 font-bold">COLUMNS</th>
-                <th className="py-4 px-6 font-bold">ROWS (ESTIMATED)</th>
-                <th className="py-4 px-6 font-bold">SIZE (ESTIMATED)</th>
-                <th className="py-4 px-6 font-bold">REALTIME</th>
-                <th className="py-4 px-6 font-bold text-right">ACTION</th>
+                <th className="py-3 px-4 font-semibold">Table Name</th>
+                <th className="py-3 px-4 font-semibold">Columns</th>
+                <th className="py-3 px-4 font-semibold">Rows (Est.)</th>
+                <th className="py-3 px-4 font-semibold">Size</th>
+                <th className="py-3 px-4 font-semibold">Realtime</th>
+                <th className="py-3 px-4 font-semibold text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/5 font-sans">
+            <tbody className="divide-y divide-zinc-800/60 font-mono text-zinc-300">
               {filteredTables.map((t) => (
-                <tr key={t.name} className="hover:bg-purple-500/5 text-zinc-200 transition-colors group">
-                  <td className="py-4 px-6 font-bold flex items-center gap-3 text-zinc-100">
-                    <div className="p-2 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400 group-hover:text-purple-300 transition-colors">
-                      <Table className="size-4.5 shrink-0" />
+                <tr
+                  key={t.name}
+                  className="hover:bg-zinc-900/40 transition-colors group"
+                >
+                  <td className="py-3 px-4">
+                    <div className="flex items-center gap-3">
+                      <div className="size-7 rounded-lg bg-zinc-900 border border-zinc-700 flex items-center justify-center text-zinc-200 shrink-0">
+                        <Table className="size-3.5" />
+                      </div>
+                      <span className="font-semibold text-white group-hover:text-zinc-200 transition-colors font-sans text-sm">
+                        {t.name}
+                      </span>
                     </div>
-                    <span className="text-sm sm:text-base font-bold tracking-tight text-white group-hover:text-purple-300 transition-colors font-sans">{t.name}</span>
                   </td>
-                  <td className="py-4 px-6 text-zinc-300 font-semibold font-mono text-sm">{t.columns}</td>
-                  <td className="py-4 px-6 text-zinc-300 font-semibold font-mono text-sm">{t.rows}</td>
-                  <td className="py-4 px-6 text-zinc-300 font-semibold font-mono text-sm">{t.size}</td>
-                  <td className="py-4 px-6">
+                  <td className="py-3 px-4 text-zinc-400">{t.columns}</td>
+                  <td className="py-3 px-4 text-zinc-400">{t.rows}</td>
+                  <td className="py-3 px-4 text-zinc-400">{t.size}</td>
+                  <td className="py-3 px-4">
                     {t.realtime ? (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-400 text-xs sm:text-sm font-semibold bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/20 font-sans">
-                        <Check className="size-4" /> Enabled
+                      <span className="inline-flex items-center gap-1 text-emerald-400 text-[11px] bg-zinc-900 px-2 py-0.5 rounded-full border border-zinc-700 font-sans">
+                        <Check className="size-3" /> Enabled
                       </span>
                     ) : (
-                      <span className="text-zinc-500 text-xs sm:text-sm font-medium font-sans">✕ Disabled</span>
+                      <span className="text-zinc-500 text-[11px] font-sans">
+                        Disabled
+                      </span>
                     )}
                   </td>
-                  <td className="py-4 px-6 text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <button
-                        onClick={() => setSelectedTableColumns(t.name)}
-                        className="h-8 px-4 rounded-lg text-xs sm:text-sm font-semibold font-sans bg-white/5 hover:bg-purple-600 hover:text-white text-zinc-200 border border-white/10 transition-all cursor-pointer shadow-sm"
-                      >
-                        View columns
-                      </button>
-                      <button className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/10 transition-all">
-                        <MoreVertical className="size-4" />
-                      </button>
-                    </div>
+                  <td className="py-3 px-4 text-right">
+                    <button
+                      onClick={() => setSelectedTableColumns(t.name)}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-mono bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                    >
+                      View Columns
+                    </button>
                   </td>
                 </tr>
               ))}
+              {filteredTables.length === 0 && !loading && (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-zinc-500 text-xs">
+                    No tables found matching "{searchTerm}"
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Columns Modal */}
+      {/* Columns Modal (Centered Overlay) */}
       {selectedTableColumns && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-lg p-6 rounded-2xl bg-[#16161a] border border-zinc-800 shadow-2xl flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="w-full max-w-lg p-6 rounded-lg bg-[#0A0A0A] border border-[#262626] flex flex-col gap-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#1C1C1C]">
               <div className="flex items-center gap-2">
-                <Table className="size-5 text-purple-400" />
-                <span className="text-base font-bold text-white font-sans">
-                  Columns for <code className="text-purple-300 font-mono">{selectedTableColumns}</code>
+                <Table className="size-4 text-[#A3A3A3]" />
+                <span className="text-sm font-semibold text-[#F5F5F5]">
+                  Columns for <code className="text-[#F5F5F5] font-mono">{selectedTableColumns}</code>
                 </span>
               </div>
               <button
                 onClick={() => setSelectedTableColumns(null)}
-                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800"
+                className="p-1 rounded-lg text-[#737373] hover:text-[#F5F5F5] hover:bg-[#141414] cursor-pointer"
               >
-                <X className="size-5" />
+                <X className="size-4" />
               </button>
             </div>
 
-            <div className="flex flex-col gap-2 font-mono text-xs">
-              <div className="flex justify-between p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800 text-zinc-300">
-                <span className="font-bold text-purple-300">id</span>
-                <span className="text-zinc-500">uuid · PRIMARY KEY</span>
-              </div>
-              <div className="flex justify-between p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800 text-zinc-300">
-                <span className="font-bold text-purple-300">name / user_id</span>
-                <span className="text-zinc-500">text · NOT NULL</span>
-              </div>
-              <div className="flex justify-between p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800 text-zinc-300">
-                <span className="font-bold text-purple-300">created_at</span>
-                <span className="text-zinc-500">timestamptz · DEFAULT now()</span>
-              </div>
+            <div className="flex flex-col gap-2 font-mono text-xs max-h-60 overflow-y-auto">
+              {loadingCols ? (
+                <div className="py-6 text-center text-[#737373] font-mono text-xs">
+                  Loading columns...
+                </div>
+              ) : columnsData.length > 0 ? (
+                columnsData.map((c) => (
+                  <div
+                    key={c.name}
+                    className="flex justify-between p-2.5 rounded-lg bg-black border border-[#1C1C1C] text-[#D4D4D4]"
+                  >
+                    <span className="font-semibold text-[#F5F5F5]">{c.name}</span>
+                    <span className="text-[#737373]">
+                      {c.type} {c.isNullable ? "· nullable" : "· not null"}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <div className="py-4 text-center text-[#737373] font-mono text-xs">
+                  No columns metadata found
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end pt-2">
               <button
                 onClick={() => setSelectedTableColumns(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold font-sans bg-zinc-800 hover:bg-zinc-700 text-white"
+                className="px-4 py-2 rounded-lg text-xs font-medium bg-[#141414] hover:bg-[#1C1C1C] border border-[#262626] text-[#F5F5F5] cursor-pointer transition-colors"
               >
                 Close
               </button>
@@ -284,155 +341,126 @@ export function TablesPage() {
         </div>
       )}
 
-      {/* Supabase Studio Authentic Slide-Over Table Creation Drawer */}
+      {/* Create Table Modal (Clean Centered Slide-In) */}
       {isCreateTableOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex justify-end animate-in fade-in duration-150">
-          <div className="w-full max-w-2xl h-full bg-zinc-900 border-l border-white/10 shadow-2xl flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-200 font-sans">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="w-full max-w-2xl bg-[#0A0A0A] border border-[#262626] rounded-lg flex flex-col max-h-[90vh] overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between p-6 bg-zinc-950/90 border-b border-white/10 shrink-0">
+            <div className="flex items-center justify-between p-5 border-b border-[#1C1C1C] shrink-0">
               <div>
-                <h2 className="text-lg font-bold text-white font-sans">Create a new table</h2>
-                <p className="text-xs text-zinc-400 font-sans mt-0.5">Add a new database table to the <code className="text-purple-300 font-mono">public</code> schema</p>
+                <h2 className="text-base font-semibold text-[#F5F5F5]">Create a New Table</h2>
+                <p className="text-xs text-[#A3A3A3] mt-0.5">
+                  Define columns and constraints for the <code className="text-[#F5F5F5] font-mono">public</code> schema.
+                </p>
               </div>
               <button
                 onClick={() => setIsCreateTableOpen(false)}
-                className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                className="p-1.5 rounded-lg text-[#737373] hover:text-[#F5F5F5] hover:bg-[#141414] transition-colors cursor-pointer"
               >
-                <X className="size-5" />
+                <X className="size-4" />
               </button>
             </div>
 
             {/* Form Scrollable Body */}
-            <form id="create-table-form" onSubmit={handleCreateSubmit} className="flex-1 overflow-y-auto p-6 flex flex-col gap-6">
+            <form id="create-table-form" onSubmit={handleCreateSubmit} className="flex-1 overflow-y-auto p-5 space-y-5">
               {createError && (
-                <div className="p-3.5 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-sans">
+                <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-300 text-xs">
                   {createError}
                 </div>
               )}
 
-              {/* Name & Description */}
-              <div className="flex flex-col gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
-                    Name <span className="text-emerald-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="table_name (e.g. users, orders)"
-                    value={newTableName}
-                    onChange={(e) => setNewTableName(e.target.value)}
-                    className="w-full h-10 px-4 rounded-xl bg-zinc-950 border border-white/10 focus:border-emerald-500/60 focus:ring-1 focus:ring-emerald-500/40 text-sm text-white placeholder-zinc-500 outline-none font-sans transition-all"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-                    Description <span className="text-zinc-500 font-normal">(optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Describe table purpose..."
-                    className="w-full h-10 px-4 rounded-xl bg-zinc-950 border border-white/10 focus:border-purple-500/60 text-sm text-white placeholder-zinc-600 outline-none font-sans transition-all"
-                  />
-                </div>
-              </div>
-
-              {/* RLS & Realtime Settings */}
-              <div className="p-4 rounded-2xl bg-zinc-950/80 border border-white/10 flex flex-col gap-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-bold text-sm text-zinc-200">Enable Row Level Security (RLS)</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 uppercase">
-                      Recommended
-                    </span>
-                  </div>
-                  <input type="checkbox" defaultChecked className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-0 cursor-pointer size-4" />
-                </div>
-                <p className="text-xs text-zinc-400">Restrict access to table rows based on authentication policy.</p>
+              {/* Table Name */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-[#D4D4D4]">
+                  Table Name <span className="text-[#A3A3A3]">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. orders, user_profiles"
+                  value={newTableName}
+                  onChange={(e) => setNewTableName(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg bg-black border border-[#262626] text-xs text-[#F5F5F5] placeholder-[#525252] outline-none focus:border-[#525252] font-mono transition-all"
+                />
               </div>
 
               {/* Columns Builder */}
-              <div className="flex flex-col gap-3">
+              <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
+                  <label className="text-xs font-semibold text-[#D4D4D4]">
                     Columns ({newColumns.length})
                   </label>
                   <button
                     type="button"
                     onClick={handleAddColumn}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-500/15 border border-purple-500/30 text-purple-300 hover:bg-purple-500/25 transition-all"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-black border border-[#262626] text-[#F5F5F5] hover:bg-[#141414] transition-all cursor-pointer"
                   >
-                    <Plus className="size-3.5" />
-                    <span>Add column</span>
+                    <Plus className="size-3" />
+                    <span>Add Column</span>
                   </button>
                 </div>
 
-                <div className="flex flex-col gap-3">
+                <div className="space-y-2">
                   {newColumns.map((col) => (
                     <div
                       key={col.id}
-                      className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 p-3 rounded-xl bg-zinc-950/90 border border-white/10"
+                      className="flex items-center gap-2 p-2 rounded-lg bg-black border border-[#1C1C1C]"
                     >
-                      {/* Name */}
                       <input
                         type="text"
                         placeholder="Column name"
                         value={col.name}
                         onChange={(e) => handleColumnChange(col.id, "name", e.target.value)}
-                        className="flex-1 h-9 px-3 rounded-lg bg-zinc-900 border border-white/10 text-xs sm:text-sm text-white placeholder-zinc-500 outline-none focus:border-purple-500/60 font-sans"
+                        className="flex-1 h-8 px-2.5 rounded bg-[#0A0A0A] border border-[#262626] text-xs text-[#F5F5F5] placeholder-[#525252] outline-none focus:border-[#525252] font-mono"
                       />
 
-                      {/* Type */}
                       <select
                         value={col.type}
                         onChange={(e) => handleColumnChange(col.id, "type", e.target.value)}
-                        className="h-9 px-2.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-purple-300 font-mono outline-none focus:border-purple-500/60 cursor-pointer"
+                        className="h-8 px-2 rounded bg-[#0A0A0A] border border-[#262626] text-xs text-[#D4D4D4] font-mono outline-none focus:border-[#525252] cursor-pointer"
                       >
                         <option value="uuid">uuid</option>
                         <option value="int4">int4 (integer)</option>
                         <option value="int8">int8 (bigint)</option>
-                        <option value="varchar">varchar (text 255)</option>
+                        <option value="varchar">varchar(255)</option>
                         <option value="text">text</option>
-                        <option value="bool">bool (boolean)</option>
+                        <option value="bool">bool</option>
                         <option value="timestamptz">timestamptz</option>
                         <option value="timestamp">timestamp</option>
-                        <option value="float8">float8 (double)</option>
+                        <option value="float8">float8</option>
                         <option value="jsonb">jsonb</option>
                       </select>
 
-                      {/* Controls */}
-                      <div className="flex items-center gap-2.5 px-1">
-                        <label className="inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
+                      <div className="flex items-center gap-2 px-1">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-[#A3A3A3] cursor-pointer">
                           <input
                             type="checkbox"
                             checked={col.isPk}
                             onChange={(e) => handleColumnChange(col.id, "isPk", e.target.checked)}
-                            className="rounded border-zinc-700 bg-zinc-900 text-amber-500 focus:ring-0 cursor-pointer"
+                            className="rounded border-[#262626] bg-[#0A0A0A] accent-[#F5F5F5] cursor-pointer"
                           />
-                          <span className={col.isPk ? "text-amber-400 font-bold" : "text-zinc-400"}>PK</span>
+                          <span>PK</span>
                         </label>
 
-                        <label className="inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-[#A3A3A3] cursor-pointer">
                           <input
                             type="checkbox"
                             checked={col.isNullable}
                             disabled={col.isPk}
                             onChange={(e) => handleColumnChange(col.id, "isNullable", e.target.checked)}
-                            className="rounded border-zinc-700 bg-zinc-900 text-purple-500 focus:ring-0 cursor-pointer disabled:opacity-40"
+                            className="rounded border-[#262626] bg-[#0A0A0A] accent-[#F5F5F5] cursor-pointer disabled:opacity-40"
                           />
-                          <span className="text-zinc-400">Null</span>
+                          <span>Null</span>
                         </label>
                       </div>
 
-                      {/* Delete */}
                       <button
                         type="button"
                         disabled={newColumns.length <= 1}
                         onClick={() => handleRemoveColumn(col.id)}
-                        className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-white/5 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                        className="p-1 rounded text-[#737373] hover:text-red-400 hover:bg-[#141414] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
                       >
-                        <X className="size-4" />
+                        <X className="size-3.5" />
                       </button>
                     </div>
                   ))}
@@ -440,12 +468,12 @@ export function TablesPage() {
               </div>
             </form>
 
-            {/* Bottom Action Footer */}
-            <div className="flex items-center justify-end gap-3 p-5 bg-zinc-950/90 border-t border-white/10 shrink-0">
+            {/* Modal Footer */}
+            <div className="flex items-center justify-end gap-3 p-4 border-t border-[#1C1C1C] shrink-0">
               <button
                 type="button"
                 onClick={() => setIsCreateTableOpen(false)}
-                className="h-10 px-5 rounded-xl text-xs sm:text-sm font-semibold text-zinc-300 hover:text-white bg-white/5 hover:bg-white/10 transition-all cursor-pointer"
+                className="h-9 px-4 rounded-lg text-xs font-medium text-[#A3A3A3] hover:text-[#F5F5F5] bg-[#141414] hover:bg-[#1C1C1C] border border-[#262626] transition-colors cursor-pointer"
               >
                 Cancel
               </button>
@@ -453,15 +481,15 @@ export function TablesPage() {
                 type="submit"
                 form="create-table-form"
                 disabled={creating || !newTableName.trim()}
-                className="h-10 px-6 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/25 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                className="h-9 px-5 rounded-lg text-xs font-semibold bg-[#F5F5F5] hover:bg-[#E5E5E5] text-[#000000] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
               >
                 {creating ? (
                   <>
-                    <RefreshCw className="size-4 animate-spin text-white" />
-                    <span>Saving Table...</span>
+                    <RefreshCw className="size-3.5 animate-spin text-[#000000]" />
+                    <span>Executing DDL...</span>
                   </>
                 ) : (
-                  <span>Save Table</span>
+                  <span>Create Table</span>
                 )}
               </button>
             </div>

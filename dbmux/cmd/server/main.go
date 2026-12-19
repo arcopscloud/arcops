@@ -40,6 +40,11 @@ func (c jsonCodec) Unmarshal(b []byte, v any) error {
 }
 
 func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
 	// ---------------------------------------------------------------------------
 	// CLI: -healthcheck flag for Docker scratch container health probes
 	// ---------------------------------------------------------------------------
@@ -47,7 +52,7 @@ func main() {
 	for _, arg := range os.Args[1:] {
 		if arg == "-healthcheck" || arg == "--healthcheck" {
 			client := &http.Client{Timeout: 2 * time.Second}
-			resp, err := client.Get("http://127.0.0.1:8080/healthz")
+			resp, err := client.Get("http://127.0.0.1:" + port + "/healthz")
 			if err != nil || resp.StatusCode != 200 {
 				os.Exit(1)
 			}
@@ -191,8 +196,8 @@ func main() {
 	// ---------------------------------------------------------------------------
 	corsHandler := withCORS(mux)
 
-	port := ":8080"
-	fmt.Printf("🚀 dbmux Gateway listening on http://localhost%s\n", port)
+	listenPort := ":" + port
+	fmt.Printf("🚀 dbmux Gateway listening on http://localhost%s\n", listenPort)
 	fmt.Println("   Protocol Support: gRPC | gRPC-Web | Connect (HTTP/JSON)")
 	fmt.Println("   Security Settings:")
 	if anonKey != "" {
@@ -215,8 +220,10 @@ func main() {
 	h2cHandler := h2c.NewHandler(corsHandler, &http2.Server{})
 
 	srv := &http.Server{
-		Addr:    port,
-		Handler: h2cHandler,
+		Addr:              listenPort,
+		Handler:           h2cHandler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	// ---------------------------------------------------------------------------

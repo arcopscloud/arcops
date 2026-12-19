@@ -6,35 +6,78 @@ import (
 	"strings"
 )
 
-// AuthRequired returns a middleware handler that verifies a Bearer Token in the Authorization header.
-func AuthRequired(token string) func(http.Handler) http.Handler {
+// DeployAuth enforces master admin key validation for deployment routes (/api/deploy/*).
+// Gateway-verified requests (X-Tenant-ID or X-User-ID) are accepted.
+func DeployAuth(adminKey string, extraTokens ...string) func(http.Handler) http.Handler {
+	return checkAuth(false, adminKey, extraTokens...)
+}
+
+// UploadAuth accepts either AdminKey OR AnonKey for upload/download/management routes.
+// Gateway-verified requests (X-Tenant-ID or X-User-ID) are accepted.
+func UploadAuth(adminKey, anonKey string, extraTokens ...string) func(http.Handler) http.Handler {
+	tokens := append([]string{anonKey}, extraTokens...)
+	return checkAuth(true, adminKey, tokens...)
+}
+
+// AuthRequired maintains backward compatibility with legacy single-token callers.
+func AuthRequired(token string, extraTokens ...string) func(http.Handler) http.Handler {
+	return checkAuth(true, token, extraTokens...)
+}
+
+func checkAuth(allowAnon bool, adminKey string, extraTokens ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// If no token is set in the broker config, disable auth (fail-open for simple testing)
-			if token == "" {
+			// 1. Gateway-verified path: Gateway sets X-Tenant-ID or X-User-ID after validating
+			// client credentials against ArcAuth / JWT signature.
+			if r.Header.Get("X-Tenant-ID") != "" || r.Header.Get("X-User-ID") != "" {
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			authHeader := r.Header.Get("Authorization")
-			if authHeader == "" {
-				http.Error(w, "Unauthorized: Missing Authorization header", http.StatusUnauthorized)
+			// 2. Direct access: check Bearer token or direct key headers
+			provided := extractToken(r)
+
+			// If no keys configured on server at all, fail-open for unconfigured local testing
+			if adminKey == "" && len(extraTokens) == 0 {
+				next.ServeHTTP(w, r)
 				return
 			}
 
-			parts := strings.Split(authHeader, " ")
-			if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-				http.Error(w, "Unauthorized: Invalid Authorization header format", http.StatusUnauthorized)
+			if provided == "" {
+				http.Error(w, `{"error":"unauthorized","message":"Missing Authorization header, API key, or Gateway identity"}`, http.StatusUnauthorized)
 				return
 			}
 
-			// Cryptographically secure constant-time comparison to prevent timing attacks
-			if subtle.ConstantTimeCompare([]byte(parts[1]), []byte(token)) != 1 {
-				http.Error(w, "Unauthorized: Invalid API Token", http.StatusUnauthorized)
+			// Check Admin Key
+			if adminKey != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(adminKey)) == 1 {
+				next.ServeHTTP(w, r)
 				return
 			}
 
-			next.ServeHTTP(w, r)
+			// Check extra tokens (e.g. Anon Key)
+			for _, tok := range extraTokens {
+				if tok != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(tok)) == 1 {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+
+			http.Error(w, `{"error":"unauthorized","message":"Invalid API token"}`, http.StatusUnauthorized)
 		})
 	}
+}
+
+func extractToken(r *http.Request) string {
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		parts := strings.SplitN(auth, " ", 2)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "bearer") {
+			return strings.TrimSpace(parts[1])
+		}
+	}
+	for _, hdr := range []string{"X-Admin-Key", "X-Service-Role-Key", "X-Anon-Key", "apikey", "X-API-Key"} {
+		if val := r.Header.Get(hdr); val != "" {
+			return strings.TrimSpace(val)
+		}
+	}
+	return ""
 }

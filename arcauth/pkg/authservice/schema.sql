@@ -63,3 +63,35 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_hash ON auth_sessions(token_hash);
+
+-- 5. Turnkey Payment Gateway Credentials (Razorpay & Stripe)
+CREATE TABLE IF NOT EXISTS tenant_payment_configs (
+    tenant_id VARCHAR(64) PRIMARY KEY,
+    provider VARCHAR(32) NOT NULL DEFAULT 'razorpay',
+    public_key TEXT NOT NULL,
+    encrypted_secret_key TEXT NOT NULL,
+    webhook_secret TEXT,
+    currency VARCHAR(16) DEFAULT 'INR',
+    is_live INT DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 6. Turnkey Payment Orders & Checkout Sessions
+CREATE TABLE IF NOT EXISTS tenant_orders (
+    order_id VARCHAR(128) PRIMARY KEY,
+    tenant_id VARCHAR(64) NOT NULL,
+    provider VARCHAR(32) NOT NULL,
+    amount_units REAL NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    customer_email VARCHAR(255),
+    customer_phone VARCHAR(64),
+    status VARCHAR(32) DEFAULT 'CREATED',
+    transaction_id VARCHAR(255),
+    metadata TEXT DEFAULT '{}',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    paid_at TIMESTAMP NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tenant_orders_tenant_id ON tenant_orders(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_tenant_orders_status ON tenant_orders(status);

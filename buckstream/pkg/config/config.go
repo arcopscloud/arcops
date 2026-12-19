@@ -19,8 +19,10 @@ type Config struct {
 	S3CompatibleAccessKey    string
 	S3CompatibleAccessSecret string
 	BucketName               string
-	DeployToken              string
-	UploadToken              string
+	AdminKey                 string // Master Admin Key: deploy & upload authority (replaces DEPLOY_TOKEN)
+	AnonKey                  string // Public Anon Key: upload authority (replaces UPLOAD_TOKEN)
+	DeployToken              string // Deprecated alias for AdminKey
+	UploadToken              string // Deprecated alias for AnonKey
 	MaxCachedSites           int
 	LocalS3     bool   // LOCAL_S3: enable local persistent volume storage
 	LocalS3Dir  string // LOCAL_S3_DIR: optional custom path (defaults to ./tmp/local_s3)
@@ -42,8 +44,10 @@ func LoadConfig() *Config {
 		S3CompatibleAccessKey:    os.Getenv("S3_COMPATIBLE_ACCESS_KEY"),
 		S3CompatibleAccessSecret: os.Getenv("S3_COMPATIBLE_ACCESS_SECRET"),
 		BucketName:               os.Getenv("BUCKET_NAME"),
-		DeployToken:              os.Getenv("DEPLOY_TOKEN"),
-		UploadToken:              os.Getenv("UPLOAD_TOKEN"),
+		AdminKey:                 getEnvFallback("ARCOPS_ADMIN_KEY", "ADMIN_KEY", "DEPLOY_TOKEN"),
+		AnonKey:                  getEnvFallback("ARCOPS_ANON_KEY", "ANON_KEY", "UPLOAD_TOKEN"),
+		DeployToken:              getEnvFallback("ARCOPS_ADMIN_KEY", "ADMIN_KEY", "DEPLOY_TOKEN"),
+		UploadToken:              getEnvFallback("ARCOPS_ANON_KEY", "ANON_KEY", "UPLOAD_TOKEN"),
 		MaxCachedSites: parseIntEnv("MAX_CACHED_SITES", 10),
 		LocalS3:        parseBoolEnv("LOCAL_S3", false),
 		LocalS3Dir:     getEnv("LOCAL_S3_DIR", "./tmp/local_s3"),
@@ -80,4 +84,13 @@ func getEnv(key, fallback string) string {
 		return fallback
 	}
 	return val
+}
+
+func getEnvFallback(keys ...string) string {
+	for _, k := range keys {
+		if val := os.Getenv(k); val != "" {
+			return val
+		}
+	}
+	return ""
 }

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: arcops
+description: ArcOps 1.0 - Open-Source Cloud Infrastructure Engine & Control Plane
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+maintainers:
+  - name: Parth
+    email: parth@arcopscloud.in

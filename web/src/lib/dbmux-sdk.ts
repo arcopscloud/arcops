@@ -1,21 +1,21 @@
 /**
- * Polyglot DBMux TypeScript SDK
- * Supports ConnectRPC Web Transport for Browser Frontend (@connectrpc/connect-web)
+ * Polyglot DBMux TypeScript SDK (Dynamic Gateway URL resolution)
  */
 
+import { requireGatewayUrl } from "../config";
+
 export const CAP_POSTGRES = 1 << 0; // 1
-export const CAP_MYSQL    = 1 << 1; // 2
-export const CAP_SQLITE   = 1 << 2; // 4
-export const CAP_REDIS    = 1 << 3; // 8
-export const CAP_MONGO    = 1 << 4; // 16
-export const CAP_VECTOR   = 1 << 5; // 32
+export const CAP_MYSQL = 1 << 1;    // 2
+export const CAP_SQLITE = 1 << 2;   // 4
+export const CAP_REDIS = 1 << 3;    // 8
+export const CAP_MONGO = 1 << 4;    // 16
+export const CAP_VECTOR = 1 << 5;   // 32
 
 export interface DBMuxClientOptions {
   baseUrl?: string;
   serviceKey?: string;
   anonKey?: string;
   authToken?: string;
-  /** ConnectRPC Transport for browser frontend (@connectrpc/connect-web) */
   transport?: any;
 }
 
@@ -27,14 +27,12 @@ export class DBMuxError extends Error {
 }
 
 export class DBMuxClient {
-  private baseUrl: string;
+  private fixedBaseUrl?: string;
   private serviceKey?: string;
   private anonKey?: string;
   private authToken?: string;
-  private transport?: any;
-  public capabilitiesMask: number = 0;
+  public capabilitiesMask = 0;
 
-  // Dedicated Engine Sub-Clients
   public postgres: PostgresSubClient;
   public mysql: MySQLSubClient;
   public sqlite: SQLiteSubClient;
@@ -43,11 +41,10 @@ export class DBMuxClient {
   public vector: VectorSubClient;
 
   constructor(options: DBMuxClientOptions = {}) {
-    this.baseUrl = (options.baseUrl || "http://localhost:8000/rpc").replace(/\/$/, "");
+    this.fixedBaseUrl = options.baseUrl?.replace(/\/$/, "");
     this.serviceKey = options.serviceKey;
     this.anonKey = options.anonKey;
     this.authToken = options.authToken;
-    this.transport = options.transport;
 
     this.postgres = new PostgresSubClient(this);
     this.mysql = new MySQLSubClient(this);
@@ -55,6 +52,11 @@ export class DBMuxClient {
     this.redis = new RedisSubClient(this);
     this.mongo = new MongoSubClient(this);
     this.vector = new VectorSubClient(this);
+  }
+
+  private resolveRpcBaseUrl(): string {
+    if (this.fixedBaseUrl) return this.fixedBaseUrl;
+    return `${requireGatewayUrl()}/rpc`;
   }
 
   public async init(): Promise<number> {
@@ -67,6 +69,7 @@ export class DBMuxClient {
   }
 
   public async doRequest(path: string, payload: Record<string, any>): Promise<any> {
+    const rpcBase = this.resolveRpcBaseUrl();
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "Connect-Protocol-Version": "1",
@@ -74,15 +77,15 @@ export class DBMuxClient {
     if (this.serviceKey) headers["X-Service-Role-Key"] = this.serviceKey;
     if (this.anonKey) headers["X-Anon-Key"] = this.anonKey;
 
-    // Always read JWT dynamically from localStorage (user may have logged in after SDK init)
     const rawToken =
       (typeof localStorage !== "undefined" &&
         (localStorage.getItem("arcauth_token") || localStorage.getItem("authx_token"))) ||
-      this.authToken || "";
+      this.authToken ||
+      "";
     const cleanToken = rawToken.replace(/^Bearer\s+/i, "").trim();
     if (cleanToken) headers["Authorization"] = `Bearer ${cleanToken}`;
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const response = await fetch(`${rpcBase}${path}`, {
       method: "POST",
       headers,
       credentials: "include",
@@ -99,8 +102,7 @@ export class DBMuxClient {
 }
 
 export class PostgresSubClient {
-  private client: DBMuxClient;
-  constructor(client: DBMuxClient) { this.client = client; }
+  constructor(private client: DBMuxClient) {}
   async query(providerId: string, query: string, params: string[] = []) {
     return this.client.doRequest("/dbmux.v1.Postgres/Query", { provider_id: providerId, query, params });
   }
@@ -110,8 +112,7 @@ export class PostgresSubClient {
 }
 
 export class MySQLSubClient {
-  private client: DBMuxClient;
-  constructor(client: DBMuxClient) { this.client = client; }
+  constructor(private client: DBMuxClient) {}
   async query(providerId: string, query: string, params: string[] = []) {
     return this.client.doRequest("/dbmux.v1.MySQL/Query", { provider_id: providerId, query, params });
   }
@@ -121,8 +122,7 @@ export class MySQLSubClient {
 }
 
 export class SQLiteSubClient {
-  private client: DBMuxClient;
-  constructor(client: DBMuxClient) { this.client = client; }
+  constructor(private client: DBMuxClient) {}
   async query(providerId: string, query: string, params: string[] = []) {
     return this.client.doRequest("/dbmux.v1.SQLite/Query", { provider_id: providerId, query, params });
   }
@@ -132,25 +132,22 @@ export class SQLiteSubClient {
 }
 
 export class RedisSubClient {
-  private client: DBMuxClient;
-  constructor(client: DBMuxClient) { this.client = client; }
+  constructor(private client: DBMuxClient) {}
   async get(key: string) {
     return this.client.doRequest("/dbmux.v1.KV/Get", { key });
   }
 }
 
 export class MongoSubClient {
-  private client: DBMuxClient;
-  constructor(client: DBMuxClient) { this.client = client; }
-  async find(dbName: string, collection: string, filterJson: string, limit: number = 100) {
+  constructor(private client: DBMuxClient) {}
+  async find(dbName: string, collection: string, filterJson: string, limit = 100) {
     return this.client.doRequest("/dbmux.v1.Mongo/DocFind", { db_name: dbName, collection, filter_json: filterJson, limit });
   }
 }
 
 export class VectorSubClient {
-  private client: DBMuxClient;
-  constructor(client: DBMuxClient) { this.client = client; }
-  async search(collection: string, vector: number[], limit: number = 10) {
+  constructor(private client: DBMuxClient) {}
+  async search(collection: string, vector: number[], limit = 10) {
     return this.client.doRequest("/dbmux.v1.Vector/VectorSearch", { collection, vector, limit });
   }
 }

@@ -76,5 +76,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/frontedge/logs", s.handleGetLogs)
 	mux.HandleFunc("GET /api/frontedge/gh-logs", s.handleGetGHJobLogs)
 	mux.HandleFunc("PATCH /api/frontedge/env", s.handleUpdateEnv)
+	mux.HandleFunc("POST /api/frontedge/deploy-zip", s.handleDeployZip)
+	mux.HandleFunc("POST /api/deploy-zip", s.handleDeployZip)
 	mux.HandleFunc("POST /api/frontedge/retry", s.handleRetryDeployment)
 }

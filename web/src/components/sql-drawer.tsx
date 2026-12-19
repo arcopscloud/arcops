@@ -1,3 +1,4 @@
+"use client";
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { X, Play, Table, Check } from "lucide-react";
 import { dbmux } from "@/lib/dbmux";
@@ -55,7 +56,7 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
     }
   }, [query]);
 
-  // Lock background page & Lenis smooth scroll when SQL drawer is open
+  // Lock background page when SQL drawer is open
   useEffect(() => {
     const token = localStorage.getItem("arcauth_token") || localStorage.getItem("authx_token");
     if (isOpen && !token) {
@@ -63,23 +64,13 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
       window.location.href = "/login";
       return;
     }
-    const lenis = (window as any).lenis;
     if (isOpen) {
       document.body.style.overflow = "hidden";
-      if (lenis && typeof lenis.stop === "function") {
-        lenis.stop();
-      }
     } else {
       document.body.style.overflow = "";
-      if (lenis && typeof lenis.start === "function") {
-        lenis.start();
-      }
     }
     return () => {
       document.body.style.overflow = "";
-      if (lenis && typeof lenis.start === "function") {
-        lenis.start();
-      }
     };
   }, [isOpen, onClose]);
 
@@ -139,17 +130,21 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
     }
   }, [query]);
 
-  // Global Ctrl+Enter shortcut to execute SQL query
+  // Global shortcuts (Ctrl+Enter to run query, Esc to close drawer)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isOpen && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      if (!isOpen) return;
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
         runQuery();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, runQuery]);
+  }, [isOpen, runQuery, onClose]);
 
   useEffect(() => {
     if (isOpen && textareaRef.current) {
@@ -157,48 +152,46 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
     }
   }, [isOpen]);
 
-  const hasToken = !!(localStorage.getItem("arcauth_token") || localStorage.getItem("authx_token"));
+  const hasToken = typeof window !== "undefined" && !!(localStorage.getItem("arcauth_token") || localStorage.getItem("authx_token"));
   if (!isOpen || !hasToken) return null;
 
   return (
     <>
       {/* High-level Backdrop - Blurs the entire page above floating navbar */}
       <div
-        className="fixed inset-0 z-[99] bg-black/75 backdrop-blur-md transition-all duration-300"
+        className="fixed inset-0 z-[100000] bg-black/75 backdrop-blur-md transition-all duration-300"
         onClick={onClose}
       />
 
-      {/* Full-Height Drawer Container - Above navbar (z-100) */}
+      {/* Full-Height Drawer Container - Above navbar (z-100001) */}
       <div
-        data-lenis-prevent="true"
-        data-lenis-prevent-wheel="true"
-        data-lenis-prevent-touch="true"
-        className="fixed inset-y-0 right-0 z-[100] flex flex-col h-screen w-full max-w-[720px] md:w-[48vw] min-w-[360px] bg-[#111115] border-l border-[#24242e] shadow-2xl transition-all duration-300 ease-in-out"
+        className="fixed inset-y-0 right-0 z-[100001] flex flex-col h-screen w-full max-w-[720px] md:w-[48vw] min-w-[360px] bg-black border-l border-zinc-800 shadow-2xl transition-all duration-300 ease-in-out"
         onWheel={(e) => e.stopPropagation()}
       >
         {/* ── Header Bar ── */}
-        <div className="flex items-center justify-between px-5 py-3 border-b border-[#24242e] bg-[#16161c] shrink-0">
+        <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950 shrink-0">
           <span className="text-sm font-semibold text-zinc-100 tracking-tight font-sans">
             SQL Editor
           </span>
 
           <button
+            type="button"
             onClick={onClose}
             title="Close drawer (Esc)"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-[#24242e] transition-colors cursor-pointer"
+            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-[#262626] transition-colors cursor-pointer relative z-10"
           >
-            <X className="size-4" />
+            <X className="size-5" />
           </button>
         </div>
 
         {/* ── Code Editor Area (Top ~55%) ── */}
-        <div className="flex flex-col bg-[#111115] border-b border-[#24242e]" style={{ height: "55%" }}>
+        <div className="flex flex-col bg-black border-b border-zinc-800" style={{ height: "55%" }}>
           {/* Editor Grid with Line Numbers */}
           <div className="flex flex-1 overflow-hidden font-mono text-[13px] leading-[22px] pt-1">
             {/* Line Numbers */}
             <div
               ref={lineNumbersRef}
-              className="select-none py-3 pr-3 pl-4 text-right text-[#3e3e4e] overflow-hidden shrink-0 border-r border-[#1a1a22]"
+              className="select-none py-3 pr-3 pl-4 text-right text-[#3E3E3E] overflow-hidden shrink-0 border-r border-[#1C1C1C]"
               style={{ minWidth: "3.2rem" }}
             >
               {lineNums.map((n) => (
@@ -230,17 +223,17 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
               }}
               spellCheck={false}
               placeholder={PLACEHOLDER}
-              className="flex-1 resize-none bg-transparent text-[#e4e4ed] placeholder-[#383846] focus:outline-none py-3 px-4 caret-purple-400 overflow-auto"
+              className="flex-1 resize-none bg-transparent text-[#e4e4ed] placeholder-[#383838] focus:outline-none py-3 px-4 caret-purple-400 overflow-auto"
               style={{ lineHeight: "22px", fontFamily: "ui-monospace, 'Geist Mono', Consolas, monospace" }}
             />
           </div>
 
           {/* Editor Action Bar (Bottom Right: Run Button ONLY + Auto-save indicator) */}
-          <div className="px-5 py-3 border-t border-[#24242e] flex items-center justify-between bg-[#14141a] shrink-0">
+          <div className="px-5 py-3 border-t border-zinc-800 flex items-center justify-between bg-zinc-950 shrink-0">
             <div className="flex items-center gap-3 text-xs text-zinc-500 font-mono">
               <span>
-                Press <kbd className="px-1 py-0.5 rounded bg-[#202028] text-zinc-400 border border-[#2e2e38] text-[10px]">Ctrl</kbd>{" "}
-                <kbd className="px-1 py-0.5 rounded bg-[#202028] text-zinc-400 border border-[#2e2e38] text-[10px]">↵</kbd> to run
+                Press <kbd className="px-1 py-0.5 rounded bg-[#222222] text-zinc-400 border border-[#2E2E2E] text-[10px]">Ctrl</kbd>{" "}
+                <kbd className="px-1 py-0.5 rounded bg-[#222222] text-zinc-400 border border-[#2E2E2E] text-[10px]">↵</kbd> to run
               </span>
               <span className="text-zinc-600">•</span>
               <span className="flex items-center gap-1 text-emerald-400/80 font-mono text-[11px]">
@@ -262,9 +255,9 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
         </div>
 
         {/* ── Results Area (Bottom ~45%) ── */}
-        <div className="flex-1 flex flex-col overflow-hidden bg-[#0d0d11]">
+        <div className="flex-1 flex flex-col overflow-hidden bg-black">
           {/* Results Header */}
-          <div className="px-5 py-2.5 border-b border-[#24242e] shrink-0 flex items-center justify-between bg-[#121217]">
+          <div className="px-5 py-2.5 border-b border-zinc-800 shrink-0 flex items-center justify-between bg-zinc-950">
             <span className="text-xs font-bold text-zinc-400 uppercase tracking-widest font-mono">
               Results
             </span>
@@ -277,8 +270,6 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
 
           {/* Results Table Content */}
           <div
-            data-lenis-prevent="true"
-            data-lenis-prevent-wheel="true"
             className="flex-1 overflow-auto"
             onWheel={(e) => e.stopPropagation()}
           >
@@ -303,8 +294,8 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
               <div className="p-8 text-center text-xs font-mono text-zinc-500">0 rows returned.</div>
             ) : (
               <table className="w-full text-left text-xs font-mono border-collapse">
-                <thead className="sticky top-0 bg-[#16161c] z-10 shadow-sm">
-                  <tr className="border-b border-[#24242e]">
+                <thead className="sticky top-0 bg-zinc-950 z-10 shadow-sm">
+                  <tr className="border-b border-zinc-800">
                     {columns.map((col) => (
                       <th
                         key={col}
@@ -315,9 +306,9 @@ export function SqlDrawer({ isOpen, onClose }: SqlDrawerProps) {
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1a1a22]">
+                <tbody className="divide-y divide-[#1C1C1C]">
                   {results.map((row, idx) => (
-                    <tr key={idx} className="hover:bg-[#181822] transition-colors">
+                    <tr key={idx} className="hover:bg-zinc-900 transition-colors">
                       {columns.map((col) => (
                         <td key={col} className="py-2 px-4 text-zinc-200 whitespace-nowrap">
                           {row[col] === null ? (

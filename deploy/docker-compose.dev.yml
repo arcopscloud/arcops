@@ -1,0 +1,177 @@
+name: arcops-st
+
+# =============================================================================
+# ArcOps 1.0 Unified Development & Production Docker Stack (Single-Tenant)
+# Strict Sequential Microservice Ports:
+# Gateway: 8000 | ArcAuth: 8081 | DBMux: 8082 | BuckStream: 8083 | Frontedge: 8084 | Web: 3000
+# =============================================================================
+
+services:
+  # 1. PostgreSQL Database with Vector extension (pgvector)
+  postgres:
+    image: pgvector/pgvector:pg19-trixie
+    container_name: arcops-st-postgres
+    env_file:
+      - .env
+    command: >
+      postgres
+      -c max_connections=150
+      -c shared_buffers=1GB
+      -c work_mem=16MB
+      -c maintenance_work_mem=256MB
+      -c effective_cache_size=3GB
+      -c wal_buffers=32MB
+      -c checkpoint_completion_target=0.9
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-arcops}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    mem_limit: 2g
+    restart: always
+
+  # 2. Redis for PubSub, Caching, and Queueing
+  redis:
+    image: redis:7-alpine
+    container_name: arcops-st-redis
+    command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru --save "" --appendonly yes --appendfsync everysec
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:6379:6379"
+    mem_limit: 768m
+    restart: always
+
+  # 3. ArcAuth Single-User Auth Service (Port 8081)
+  arcauth:
+    build:
+      context: ../arcauth
+      dockerfile: Dockerfile
+    container_name: arcops-st-arcauth
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      - PORT=8081
+      - ARCAUTH_PORT=8081
+      - DBMUX_URL=http://dbmux:8082
+      - GOGC=600
+      - GOMEMLIMIT=400MiB
+    depends_on:
+      - dbmux
+    mem_limit: 512m
+    restart: always
+
+  # 4. DBMux OSS Data Engine (Port 8082)
+  dbmux:
+    build:
+      context: ../dbmux
+      dockerfile: Dockerfile
+    container_name: arcops-st-dbmux
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8082:8082"
+    environment:
+      - PORT=8082
+      - GOGC=800
+      - GOMEMLIMIT=1000MiB
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    mem_limit: 1280m
+    restart: always
+
+  # 5. BuckStream OSS S3 Object Storage Broker (Port 8083)
+  buckstream:
+    build:
+      context: ../buckstream
+      dockerfile: Dockerfile
+    container_name: arcops-st-buckstream
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8083:8083"
+    environment:
+      - PORT=8083
+      - GOGC=600
+      - GOMEMLIMIT=400MiB
+    volumes:
+      - storage_data:/data/storage
+    mem_limit: 512m
+    restart: always
+
+  # 6. Frontedge Cloudflare Pages & GitHub Deployer Service (Port 8084)
+  frontedge:
+    build:
+      context: ../frontedge
+      dockerfile: Dockerfile
+    container_name: arcops-st-frontedge
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8084:8084"
+    environment:
+      - PORT=8084
+      - GOGC=600
+      - GOMEMLIMIT=400MiB
+    mem_limit: 512m
+    restart: always
+
+  # 7. ArcOps Central Single-User Gateway (Port 8000)
+  gateway:
+    build:
+      context: ../gateway
+      dockerfile: Dockerfile
+    container_name: arcops-st-gateway
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    environment:
+      - GATEWAY_PORT=8000
+      - ARCAUTH_URL=http://arcauth:8081
+      - DBMUX_URL=http://dbmux:8082
+      - BUCKSTREAM_URL=http://buckstream:8083
+      - FRONTEDGE_URL=${FRONTEDGE_URL:-http://frontedge:8084}
+      - WEB_URL=${WEB_URL:-http://web:80}
+      - GOGC=800
+      - GOMEMLIMIT=800MiB
+    depends_on:
+      - arcauth
+      - dbmux
+      - buckstream
+      - frontedge
+    mem_limit: 1g
+    restart: always
+
+  # 8. ArcOps Web Dashboard (Port 3000)
+  web:
+    build:
+      context: ../web
+      dockerfile: Dockerfile
+    container_name: arcops-st-web
+    env_file:
+      - .env
+    ports:
+      - "3000:80"
+    depends_on:
+      - gateway
+    restart: always
+
+volumes:
+  postgres_data:
+  redis_data:
+  storage_data:
