@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="arcops",
-    version="1.0.0",
+    version="1.0.2",
     description="Official Python SDK for ArcOps Cloud Platform",
     author="ArcOps Team",
     url="https://arcopscloud.in",

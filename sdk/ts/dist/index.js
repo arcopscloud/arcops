@@ -73,8 +73,8 @@ class BaseClient {
         this.baseUrl = baseUrl;
         this.config = config;
     }
-    async request(method, path, body) {
-        const headers = buildAuthHeaders(this.config, { "Content-Type": "application/json" });
+    async request(method, path, body, extraHeaders = {}) {
+        const headers = buildAuthHeaders(this.config, { "Content-Type": "application/json", ...extraHeaders });
         const res = await fetch(`${this.baseUrl}${path}`, {
             method,
             headers,
@@ -88,7 +88,7 @@ class BaseClient {
         return text.trim() ? JSON.parse(text) : {};
     }
     connectCall(procedure, body) {
-        return this.request("POST", procedure, body);
+        return this.request("POST", procedure, body, { "Connect-Protocol-Version": "1" });
     }
     /**
      * ConnectRPC Progressive Stream Procedure
@@ -150,8 +150,14 @@ class AuthModule extends BaseClient {
     async login(data) { return this.post("/api/auth/login", data); }
     async me() { return this.get("/api/auth/me"); }
     async logout() { return this.post("/api/auth/logout", {}); }
-    async sendOTP(data) { return this.post("/api/auth/otp/send", data); }
-    async verifyOTP(data) { return this.post("/api/auth/otp/verify", data); }
+    async sendOTP(data) {
+        const target = data.target ?? data.recipient ?? "";
+        return this.post("/api/auth/otp/send", { target, ...(data.tenant_id ? { tenant_id: data.tenant_id } : {}) });
+    }
+    async verifyOTP(data) {
+        const target = data.target ?? data.recipient ?? "";
+        return this.post("/api/auth/otp/verify", { target, code: data.code, ...(data.tenant_id ? { tenant_id: data.tenant_id } : {}) });
+    }
     async sendMagicLink(data) { return this.post("/api/auth/magic-link/send", data); }
     async verifyMagicLink(data) { return this.post("/api/auth/magic-link/verify", data); }
     async getOAuthURL(provider) { return `${this.baseUrl}/api/auth/oauth/${provider}`; }
@@ -301,6 +307,18 @@ class StorageModule extends BaseClient {
         return intent;
     }
     async download(fileKey) { return `${this.baseUrl}/api/storage/api/download/${encodeURIComponent(fileKey).replace(/%2F/g, "/")}`; }
+    async downloadBytes(fileKey) {
+        const headers = buildAuthHeaders(this.config);
+        const res = await fetch(`${this.baseUrl}/api/storage/api/download/${encodeURIComponent(fileKey).replace(/%2F/g, "/")}`, {
+            method: "GET",
+            headers,
+        });
+        if (!res.ok) {
+            const err = await res.text();
+            throw new Error(`[ArcOps Storage Download] Failed (${res.status}): ${err}`);
+        }
+        return await res.blob();
+    }
     async list(prefix = "") { return this.get(`/api/storage/api/list?prefix=${encodeURIComponent(prefix)}`); }
     async delete(fileKey) { return this.request("DELETE", `/api/storage/api/delete?key=${encodeURIComponent(fileKey)}`); }
     // Backward-compatible aliases

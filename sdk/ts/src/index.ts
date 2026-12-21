@@ -87,8 +87,8 @@ function extractGithubRepoSlug(nameOrRepo: string, repositoryUrl?: string): stri
 class BaseClient {
   constructor(protected baseUrl: string, protected config: ArcOpsConfig) {}
 
-  protected async request(method: string, path: string, body?: any): Promise<any> {
-    const headers = buildAuthHeaders(this.config, { "Content-Type": "application/json" });
+  protected async request(method: string, path: string, body?: any, extraHeaders: Record<string, string> = {}): Promise<any> {
+    const headers = buildAuthHeaders(this.config, { "Content-Type": "application/json", ...extraHeaders });
 
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
@@ -104,7 +104,7 @@ class BaseClient {
   }
 
   protected connectCall(procedure: string, body: any) {
-    return this.request("POST", procedure, body);
+    return this.request("POST", procedure, body, { "Connect-Protocol-Version": "1" });
   }
 
   /**
@@ -172,12 +172,18 @@ export class AuthModule extends BaseClient {
   async login(data: { email: string; password?: string }) { return this.post("/api/auth/login", data); }
   async me() { return this.get("/api/auth/me"); }
   async logout() { return this.post("/api/auth/logout", {}); }
-  async sendOTP(data: { recipient: string }) { return this.post("/api/auth/otp/send", data); }
-  async verifyOTP(data: { recipient: string; code: string }) { return this.post("/api/auth/otp/verify", data); }
+  async sendOTP(data: { target?: string; recipient?: string; tenant_id?: string }) {
+    const target = data.target ?? data.recipient ?? "";
+    return this.post("/api/auth/otp/send", { target, ...(data.tenant_id ? { tenant_id: data.tenant_id } : {}) });
+  }
+  async verifyOTP(data: { target?: string; recipient?: string; code: string; tenant_id?: string }) {
+    const target = data.target ?? data.recipient ?? "";
+    return this.post("/api/auth/otp/verify", { target, code: data.code, ...(data.tenant_id ? { tenant_id: data.tenant_id } : {}) });
+  }
   async sendMagicLink(data: { email: string }) { return this.post("/api/auth/magic-link/send", data); }
   async verifyMagicLink(data: { token: string }) { return this.post("/api/auth/magic-link/verify", data); }
   async getOAuthURL(provider: "github" | "google") { return `${this.baseUrl}/api/auth/oauth/${provider}`; }
-  async createAPIKey(data: { name: string; role?: "sbx" | "anon" | "admin" }) { return this.post("/api/auth/keys", data); }
+  async createAPIKey(data: { name: string; role?: "sbx" | "anon" | "admin" | "api" }) { return this.post("/api/auth/keys", data); }
   async listAPIKeys() { return this.get("/api/auth/keys"); }
   async revokeAPIKey(keyId: string) { return this.delete(`/api/auth/keys?id=${encodeURIComponent(keyId)}`); }
   async getQuotas() { return this.get("/api/auth/tenant/quotas"); }
@@ -329,6 +335,18 @@ export class StorageModule extends BaseClient {
   }
 
   async download(fileKey: string) { return `${this.baseUrl}/api/storage/api/download/${encodeURIComponent(fileKey).replace(/%2F/g, "/")}`; }
+  async downloadBytes(fileKey: string): Promise<Blob> {
+    const headers = buildAuthHeaders(this.config);
+    const res = await fetch(`${this.baseUrl}/api/storage/api/download/${encodeURIComponent(fileKey).replace(/%2F/g, "/")}`, {
+      method: "GET",
+      headers,
+    });
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(`[ArcOps Storage Download] Failed (${res.status}): ${err}`);
+    }
+    return await res.blob();
+  }
   async list(prefix = "") { return this.get(`/api/storage/api/list?prefix=${encodeURIComponent(prefix)}`); }
   async delete(fileKey: string) { return this.request("DELETE", `/api/storage/api/delete?key=${encodeURIComponent(fileKey)}`); }
 

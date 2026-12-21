@@ -1,7 +1,7 @@
 {
   "name": "arcops",
-  "version": "1.0.0",
-  "description": "Official TypeScript & JavaScript SDK for ArcOps Cloud (DBMux, BuckStream, ArcAuth, Paperplane, and Frontedge)",
+  "version": "1.0.2",
+  "description": "Official TypeScript & JavaScript SDK for ArcOps Cloud (DBMux, BuckStream, ArcAuth, and Frontedge)",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
@@ -40,7 +40,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/parthtiw710/arcops.git"
+    "url": "https://github.com/arcopscloud/arcops.git"
   },
   "homepage": "https://arcopscloud.in"
 }

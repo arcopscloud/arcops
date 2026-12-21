@@ -254,15 +254,15 @@ func (m *AuthModule) Logout(ctx context.Context) (map[string]any, error) {
 	return res, json.Unmarshal(resp, &res)
 }
 
-func (m *AuthModule) SendOTP(ctx context.Context, recipient string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "POST", "/api/auth/otp/send", map[string]string{"recipient": recipient})
+func (m *AuthModule) SendOTP(ctx context.Context, target string) (map[string]any, error) {
+	resp, err := m.client.request(ctx, "POST", "/api/auth/otp/send", map[string]string{"target": target})
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
 }
 
-func (m *AuthModule) VerifyOTP(ctx context.Context, recipient, code string) (map[string]any, error) {
-	resp, err := m.client.request(ctx, "POST", "/api/auth/otp/verify", map[string]string{"recipient": recipient, "code": code})
+func (m *AuthModule) VerifyOTP(ctx context.Context, target, code string) (map[string]any, error) {
+	resp, err := m.client.request(ctx, "POST", "/api/auth/otp/verify", map[string]string{"target": target, "code": code})
 	if err != nil { return nil, err }
 	var res map[string]any
 	return res, json.Unmarshal(resp, &res)
@@ -471,8 +471,17 @@ func (m *StorageModule) Upload(ctx context.Context, fileKey string, content []by
 	}
 	return intent, nil
 }
+func encodeStoragePath(fileKey string) string {
+	trimmed := strings.TrimPrefix(fileKey, "/")
+	parts := strings.Split(trimmed, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
 func (m *StorageModule) Download(ctx context.Context, fileKey string) (string, error) {
-	return m.client.baseURL + "/api/storage/api/download/" + strings.TrimPrefix(fileKey, "/"), nil
+	return m.client.baseURL + "/api/storage/api/download/" + encodeStoragePath(fileKey), nil
 }
 func (m *StorageModule) List(ctx context.Context, prefix string) (map[string]any, error) {
 	resp, err := m.client.request(ctx, "GET", "/api/storage/api/list?prefix="+url.QueryEscape(prefix), nil)
@@ -487,13 +496,16 @@ func (m *StorageModule) Delete(ctx context.Context, fileKey string) (map[string]
 	return res, json.Unmarshal(resp, &res)
 }
 func (m *StorageModule) GetUploadIntent(ctx context.Context, fileKey string) (map[string]any, error) {
-	return m.client.connectCall(ctx, "/api/storage/api/upload-intent", map[string]any{"filename": fileKey, "size": int64(1024)})
+	resp, err := m.client.request(ctx, "POST", "/api/storage/api/upload-intent", map[string]any{"filename": fileKey, "size": int64(1024)})
+	if err != nil { return nil, err }
+	var res map[string]any
+	return res, json.Unmarshal(resp, &res)
 }
 func (m *StorageModule) DownloadFile(ctx context.Context, fileKey string) ([]byte, error) {
-	return m.client.request(ctx, "GET", "/api/storage/api/download/"+strings.TrimPrefix(fileKey, "/"), nil)
+	return m.client.request(ctx, "GET", "/api/storage/api/download/"+encodeStoragePath(fileKey), nil)
 }
 func (m *StorageModule) GetDownloadURL(fileKey string) string {
-	return m.client.baseURL + "/api/storage/api/download/" + strings.TrimPrefix(fileKey, "/")
+	return m.client.baseURL + "/api/storage/api/download/" + encodeStoragePath(fileKey)
 }
 func (m *StorageModule) ListFiles(ctx context.Context, prefix string) (map[string]any, error) {
 	return m.List(ctx, prefix)

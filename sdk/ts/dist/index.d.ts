@@ -29,7 +29,7 @@ declare class BaseClient {
     protected baseUrl: string;
     protected config: ArcOpsConfig;
     constructor(baseUrl: string, config: ArcOpsConfig);
-    protected request(method: string, path: string, body?: any): Promise<any>;
+    protected request(method: string, path: string, body?: any, extraHeaders?: Record<string, string>): Promise<any>;
     protected connectCall(procedure: string, body: any): Promise<any>;
     /**
      * ConnectRPC Progressive Stream Procedure
@@ -53,11 +53,15 @@ export declare class AuthModule extends BaseClient {
     me(): Promise<any>;
     logout(): Promise<any>;
     sendOTP(data: {
-        recipient: string;
+        target?: string;
+        recipient?: string;
+        tenant_id?: string;
     }): Promise<any>;
     verifyOTP(data: {
-        recipient: string;
+        target?: string;
+        recipient?: string;
         code: string;
+        tenant_id?: string;
     }): Promise<any>;
     sendMagicLink(data: {
         email: string;
@@ -68,7 +72,7 @@ export declare class AuthModule extends BaseClient {
     getOAuthURL(provider: "github" | "google"): Promise<string>;
     createAPIKey(data: {
         name: string;
-        role?: "sbx" | "anon" | "admin";
+        role?: "sbx" | "anon" | "admin" | "api";
     }): Promise<any>;
     listAPIKeys(): Promise<any>;
     revokeAPIKey(keyId: string): Promise<any>;
@@ -127,6 +131,7 @@ export declare class CronModule extends BaseClient {
 export declare class StorageModule extends BaseClient {
     upload(fileKey: string, file: Blob | ArrayBuffer | string | any): Promise<any>;
     download(fileKey: string): Promise<string>;
+    downloadBytes(fileKey: string): Promise<Blob>;
     list(prefix?: string): Promise<any>;
     delete(fileKey: string): Promise<any>;
     getUploadIntent(fileKey: string, size?: number): Promise<any>;

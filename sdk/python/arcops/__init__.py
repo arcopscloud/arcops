@@ -67,12 +67,15 @@ class ArcOpsClient:
             headers["Authorization"] = f"Bearer {self.auth_token}"
         return headers
 
-    def _request(self, method: str, path: str, json_data: dict = None):
+    def _request(self, method: str, path: str, json_data: dict = None, extra_headers: dict = None):
+        headers = self._headers()
+        if extra_headers:
+            headers.update(extra_headers)
         res = requests.request(
             method,
             f"{self.gateway_url}{path}",
             json=json_data,
-            headers=self._headers()
+            headers=headers
         )
         res.raise_for_status()
         if not res.text or not res.text.strip():
@@ -80,7 +83,7 @@ class ArcOpsClient:
         return res.json()
 
     def _connect_call(self, procedure: str, json_data: dict = None):
-        return self._request("POST", procedure, json_data)
+        return self._request("POST", procedure, json_data, extra_headers={"Connect-Protocol-Version": "1"})
 
 
 # ── 1. Auth Module ────────────────────────────────────────────────────────────
@@ -90,8 +93,14 @@ class AuthModule:
     def login(self, email: str, password: str = None): return self.c._request("POST", "/api/auth/login", {"email": email, "password": password})
     def me(self): return self.c._request("GET", "/api/auth/me")
     def logout(self): return self.c._request("POST", "/api/auth/logout", {})
-    def send_otp(self, recipient: str): return self.c._request("POST", "/api/auth/otp/send", {"recipient": recipient})
-    def verify_otp(self, recipient: str, code: str): return self.c._request("POST", "/api/auth/otp/verify", {"recipient": recipient, "code": code})
+    def send_otp(self, target: str, tenant_id: str = None):
+        payload = {"target": target}
+        if tenant_id: payload["tenant_id"] = tenant_id
+        return self.c._request("POST", "/api/auth/otp/send", payload)
+    def verify_otp(self, target: str, code: str, tenant_id: str = None):
+        payload = {"target": target, "code": code}
+        if tenant_id: payload["tenant_id"] = tenant_id
+        return self.c._request("POST", "/api/auth/otp/verify", payload)
     def send_magic_link(self, email: str): return self.c._request("POST", "/api/auth/magic-link/send", {"email": email})
     def verify_magic_link(self, token: str): return self.c._request("POST", "/api/auth/magic-link/verify", {"token": token})
     def get_oauth_url(self, provider: str): return f"{self.c.gateway_url}/api/auth/oauth/{provider}"
@@ -212,6 +221,13 @@ class StorageModule:
         return intent
 
     def download(self, file_key: str): return f"{self.c.gateway_url}/api/storage/api/download/{quote(file_key, safe='/')}"
+    def download_bytes(self, file_key: str) -> bytes:
+        res = requests.get(
+            f"{self.c.gateway_url}/api/storage/api/download/{quote(file_key, safe='/')}",
+            headers=self.c._headers(),
+        )
+        res.raise_for_status()
+        return res.content
     def list(self, prefix: str = ""): return self.c._request("GET", f"/api/storage/api/list?prefix={quote(prefix, safe='')}")
     def delete(self, file_key: str): return self.c._request("DELETE", f"/api/storage/api/delete?key={quote(file_key, safe='')}")
     def get_upload_intent(self, file_key: str, size: int = 1024): return self.c._request("POST", "/api/storage/api/upload-intent", {"filename": file_key, "size": size})
