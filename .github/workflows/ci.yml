@@ -73,6 +73,98 @@ permissions:
 
 jobs:
   # ===========================================================================
+  # 0. Detect Changed Services (Build ONLY modified Docker images on pushes)
+  # ===========================================================================
+  detect-changes:
+    name: "Detect Changed Services"
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.filter.outputs.matrix }}
+      has_services: ${{ steps.filter.outputs.has_services }}
+      allinone_changed: ${{ steps.filter.outputs.allinone_changed }}
+    steps:
+      - name: "Checkout Repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Filter Changed Service Directories"
+        id: filter
+        run: |
+          ALL_SERVICES='[
+            {"name":"arcauth","context":"./arcauth","dockerfile":"./arcauth/Dockerfile"},
+            {"name":"dbmux","context":"./dbmux","dockerfile":"./dbmux/Dockerfile"},
+            {"name":"buckstream","context":"./buckstream","dockerfile":"./buckstream/Dockerfile"},
+            {"name":"frontedge","context":"./frontedge","dockerfile":"./frontedge/Dockerfile"},
+            {"name":"gateway","context":"./gateway","dockerfile":"./gateway/Dockerfile"},
+            {"name":"web","context":"./web","dockerfile":"./web/Dockerfile"}
+          ]'
+
+          # Tag releases always build all images
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "Tag push detected — building all services."
+            echo "matrix=$(echo "$ALL_SERVICES" | jq -c '.')" >> "$GITHUB_OUTPUT"
+            echo "has_services=true" >> "$GITHUB_OUTPUT"
+            echo "allinone_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          else
+            BASE_SHA="${{ github.event.before }}"
+            HEAD_SHA="${{ github.sha }}"
+          fi
+
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Base commit unavailable — building all services."
+            echo "matrix=$(echo "$ALL_SERVICES" | jq -c '.')" >> "$GITHUB_OUTPUT"
+            echo "has_services=true" >> "$GITHUB_OUTPUT"
+            echo "allinone_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED_FILES="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+
+          MATCHED='[]'
+          CORE_CHANGED=false
+          add_if_changed() {
+            local name="$1" prefix="$2" is_core="$3"
+            if echo "$CHANGED_FILES" | grep -q "^${prefix}"; then
+              local item
+              item=$(echo "$ALL_SERVICES" | jq -c ".[] | select(.name==\"${name}\")")
+              MATCHED=$(echo "$MATCHED" | jq -c ". + [${item}]")
+              if [[ "$is_core" == "true" ]]; then
+                CORE_CHANGED=true
+              fi
+            fi
+          }
+
+          add_if_changed "arcauth"    "arcauth/"    "true"
+          add_if_changed "dbmux"      "dbmux/"      "true"
+          add_if_changed "buckstream" "buckstream/" "true"
+          add_if_changed "frontedge"  "frontedge/"  "true"
+          add_if_changed "gateway"    "gateway/"    "true"
+          add_if_changed "web"        "web/"        "false"
+
+          if echo "$CHANGED_FILES" | grep -qE "^Dockerfile$"; then
+            CORE_CHANGED=true
+          fi
+
+          COUNT=$(echo "$MATCHED" | jq 'length')
+          echo "Matched services ($COUNT): $MATCHED"
+          echo "matrix=$MATCHED" >> "$GITHUB_OUTPUT"
+          if [[ "$COUNT" -gt 0 ]]; then
+            echo "has_services=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_services=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "allinone_changed=$CORE_CHANGED" >> "$GITHUB_OUTPUT"
+
+  # ===========================================================================
   # 1. Security & CVE Vulnerability Scan
   # ===========================================================================
   security-cve-scan:
@@ -205,8 +297,8 @@ jobs:
   # ===========================================================================
   build-and-push-docker-images:
     name: "Build & Push Docker Image (${{ matrix.service.name }})"
-    needs: [security-cve-scan, go-quality-and-unit-tests, ts-web-build-check, e2e-testing]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+    needs: [detect-changes, security-cve-scan, go-quality-and-unit-tests, ts-web-build-check, e2e-testing]
+    if: needs.detect-changes.outputs.has_services == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -214,25 +306,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service:
-          - name: arcauth
-            context: ./arcauth
-            dockerfile: ./arcauth/Dockerfile
-          - name: dbmux
-            context: ./dbmux
-            dockerfile: ./dbmux/Dockerfile
-          - name: buckstream
-            context: ./buckstream
-            dockerfile: ./buckstream/Dockerfile
-          - name: frontedge
-            context: ./frontedge
-            dockerfile: ./frontedge/Dockerfile
-          - name: gateway
-            context: ./gateway
-            dockerfile: ./gateway/Dockerfile
-          - name: web
-            context: ./web
-            dockerfile: ./web/Dockerfile
+        service: ${{ fromJson(needs.detect-changes.outputs.matrix) }}
 
     steps:
       - name: "Checkout Repository"
@@ -287,8 +361,8 @@ jobs:
   # ===========================================================================
   build-and-push-arcops-allinone:
     name: "Build & Push All-in-One Image (arcops)"
-    needs: [security-cve-scan, go-quality-and-unit-tests, ts-web-build-check, e2e-testing]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+    needs: [detect-changes, security-cve-scan, go-quality-and-unit-tests, ts-web-build-check, e2e-testing]
+    if: needs.detect-changes.outputs.allinone_changed == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
