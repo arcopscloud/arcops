@@ -249,8 +249,18 @@ func getScopedKVKey(ctx context.Context, key string) string {
 	return key
 }
 
+func resolveKVProvider(reg *registry.Registry, providerID string) (providers.Provider, bool) {
+	switch providerID {
+	case "", "redis", "valkey", "test-redis":
+		if p, ok := reg.GetByCategory(dbmuxv1.DBCategory_DB_CATEGORY_REDIS); ok {
+			return p, true
+		}
+	}
+	return reg.Get(providerID)
+}
+
 func (s *KVService) Get(ctx context.Context, req *connect.Request[dbmuxv1.KVGetRequest]) (*connect.Response[dbmuxv1.KVGetResponse], error) {
-	p, ok := s.reg.Get(req.Msg.ProviderId)
+	p, ok := resolveKVProvider(s.reg, req.Msg.ProviderId)
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("provider %s not found", req.Msg.ProviderId))
 	}
@@ -266,7 +276,7 @@ func (s *KVService) Get(ctx context.Context, req *connect.Request[dbmuxv1.KVGetR
 }
 
 func (s *KVService) Set(ctx context.Context, req *connect.Request[dbmuxv1.KVSetRequest]) (*connect.Response[dbmuxv1.KVSetResponse], error) {
-	p, ok := s.reg.Get(req.Msg.ProviderId)
+	p, ok := resolveKVProvider(s.reg, req.Msg.ProviderId)
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("provider %s not found", req.Msg.ProviderId))
 	}
@@ -282,7 +292,7 @@ func (s *KVService) Set(ctx context.Context, req *connect.Request[dbmuxv1.KVSetR
 }
 
 func (s *KVService) Del(ctx context.Context, req *connect.Request[dbmuxv1.KVDelRequest]) (*connect.Response[dbmuxv1.KVDelResponse], error) {
-	p, ok := s.reg.Get(req.Msg.ProviderId)
+	p, ok := resolveKVProvider(s.reg, req.Msg.ProviderId)
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("provider %s not found", req.Msg.ProviderId))
 	}
